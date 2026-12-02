@@ -3,11 +3,13 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+    image: localhost/mek-everyday-keeper-service:latest
     container_name: mek-everyday-keeper-service
     restart: unless-stopped
+    userns_mode: "keep-id"
     user: "1000:1000"
     ports:
-      # Bind to localhost or your Tailscale IP (avoid exposing directly to public internet)
+      # Bind to localhost, Tailscale IP, or 0.0.0.0
       - "${KEEPER_BIND_HOST:-127.0.0.1}:8780:8780"
     environment:
       KEEPER_LISTEN: "0.0.0.0:8780"
@@ -16,5 +18,5 @@ services:
       TZ: "${TZ:-Asia/Shanghai}"
     volumes:
       # IMPORTANT: Always mount the entire /data directory (NOT a single .db file) for SQLite WAL safety!
-      - "${KEEPER_HOST_DATA_DIR:-./data}:/data"
+      - "${KEEPER_HOST_DATA_DIR:-../data}:/data:Z"
     mem_limit: 512m
