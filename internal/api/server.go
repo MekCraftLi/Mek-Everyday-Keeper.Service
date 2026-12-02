@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/events"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/rules"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/version"
@@ -15,20 +17,35 @@ type Server struct {
 	cfg        config.Config
 	db         *sqlite.DB
 	assetStore *assets.Store
+	thumbCache *assets.ThumbCache
+	ruleEngine *rules.Engine
+	bus        *events.Bus
 	startedAt  time.Time
 	mux        *http.ServeMux
 }
 
 func NewServer(cfg config.Config, db *sqlite.DB, assetStore *assets.Store) *Server {
+	thumbLimit := int64(cfg.Storage.ThumbCacheMaxMB) * 1024 * 1024
+	if thumbLimit <= 0 {
+		thumbLimit = 64 * 1024 * 1024
+	}
+	eng, _ := rules.NewEngine(nil)
 	s := &Server{
 		cfg:        cfg,
 		db:         db,
 		assetStore: assetStore,
+		thumbCache: assets.NewThumbCache(thumbLimit),
+		ruleEngine: eng,
+		bus:        events.NewBus(),
 		startedAt:  time.Now().UTC(),
 		mux:        http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s
+}
+
+func (s *Server) SetRuleEngine(eng *rules.Engine) {
+	s.ruleEngine = eng
 }
 
 func (s *Server) registerRoutes() {
@@ -38,6 +55,23 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("HEAD /api/v1/ingest/assets", s.handleHeadAsset)
 	s.mux.HandleFunc("PUT /api/v1/ingest/assets/{id}", s.handlePutAsset)
 	s.mux.HandleFunc("POST /api/v1/ingest/entities", s.handleIngestEntities)
+
+	// Query, journal, annotations, sessions, rules, assets & watch
+	s.mux.HandleFunc("GET /api/v1/query/summary", s.handleQuerySummary)
+	s.mux.HandleFunc("GET /api/v1/query/timeline", s.handleQueryTimeline)
+	s.mux.HandleFunc("GET /api/v1/query/metrics", s.handleQueryMetrics)
+	s.mux.HandleFunc("GET /api/v1/query/assets", s.handleQueryAssets)
+	s.mux.HandleFunc("GET /api/v1/query/links", s.handleQueryLinks)
+	s.mux.HandleFunc("GET /api/v1/query/entities", s.handleQueryEntities)
+	s.mux.HandleFunc("GET /api/v1/assets/{id}", s.handleGetAsset)
+	s.mux.HandleFunc("POST /api/v1/journal", s.handleCreateJournal)
+	s.mux.HandleFunc("GET /api/v1/journal", s.handleListJournal)
+	s.mux.HandleFunc("POST /api/v1/annotations", s.handleCreateAnnotation)
+	s.mux.HandleFunc("POST /api/v1/sessions/start", s.handleSessionStart)
+	s.mux.HandleFunc("POST /api/v1/sessions/stop", s.handleSessionStop)
+	s.mux.HandleFunc("POST /api/v1/sessions/backfill", s.handleSessionBackfill)
+	s.mux.HandleFunc("POST /api/v1/rules/apply", s.handleApplyRules)
+	s.mux.HandleFunc("GET /api/v1/watch", s.handleWatch)
 }
 
 func (s *Server) Handler() http.Handler {

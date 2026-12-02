@@ -31,6 +31,12 @@ func (s *Server) handleIngestEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "ingest_failed", err.Error())
 		return
 	}
+	if acceptedEvents > 0 {
+		s.bus.Publish("window", map[string]any{"accepted": acceptedEvents})
+	}
+	if acceptedSessions > 0 {
+		s.bus.Publish("session", map[string]any{"accepted": acceptedSessions})
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
@@ -246,6 +252,10 @@ func (s *Server) handlePutAsset(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
+	}
+
+	if created {
+		s.bus.Publish("asset", map[string]any{"id": newAsset.ID, "kind": newAsset.Kind, "sha256": newAsset.SHA256})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

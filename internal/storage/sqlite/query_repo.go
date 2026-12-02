@@ -1,0 +1,614 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/model"
+)
+
+type SummaryBucket struct {
+	Key        string `json:"key"`
+	DurationMs int64  `json:"duration_ms"`
+	EventCount int64  `json:"event_count"`
+}
+
+type MetricBucket struct {
+	BucketTS int64   `json:"bucket_ts"`
+	Min      float64 `json:"min"`
+	Max      float64 `json:"max"`
+	Avg      float64 `json:"avg"`
+	Count    int64   `json:"count"`
+}
+
+type AssetWithAnnotations struct {
+	model.Asset
+	Annotations []model.Annotation `json:"annotations,omitempty"`
+}
+
+func (db *DB) QueryWindowEventsRange(ctx context.Context, fromMs, toMs int64, deviceID string) ([]model.WindowEvent, error) {
+	query := `
+		SELECT id, device_id, start_at, end_at, duration_ms, process_name,
+		       COALESCE(exe_path, ''), COALESCE(window_title, ''),
+		       COALESCE(domain, ''), COALESCE(url, ''), COALESCE(document, ''),
+		       is_idle, in_meeting, activity_pct, COALESCE(auto_tags, ''), COALESCE(metadata, '')
+		FROM window_events
+		WHERE end_at >= ? AND start_at <= ?
+	`
+	args := []any{fromMs, toMs}
+	if deviceID != "" {
+		query += ` AND device_id = ?`
+		args = append(args, deviceID)
+	}
+	query += ` ORDER BY start_at ASC, end_at ASC`
+
+	rows, err := db.readDB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.WindowEvent, 0)
+	for rows.Next() {
+		var ev model.WindowEvent
+		var isIdle, inMeeting int
+		var autoTagsStr, metaStr string
+		if err := rows.Scan(
+			&ev.ID, &ev.DeviceID, &ev.StartAt, &ev.EndAt, &ev.DurationMs, &ev.ProcessName,
+			&ev.ExePath, &ev.WindowTitle, &ev.Domain, &ev.URL, &ev.Document,
+			&isIdle, &inMeeting, &ev.ActivityPct, &autoTagsStr, &metaStr,
+		); err != nil {
+			return nil, err
+		}
+		ev.IsIdle = isIdle != 0
+		ev.InMeeting = inMeeting != 0
+		if autoTagsStr != "" {
+			_ = json.Unmarshal([]byte(autoTagsStr), &ev.AutoTags)
+		}
+		if metaStr != "" {
+			ev.Metadata = json.RawMessage(metaStr)
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) QuerySummary(ctx context.Context, fromMs, toMs int64, groupBy string) ([]SummaryBucket, error) {
+	switch strings.ToLower(groupBy) {
+	case "", "process", "app":
+		return db.queryWindowSummary(ctx, `
+			SELECT process_name, SUM(duration_ms), COUNT(1)
+			FROM window_events
+			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0
+			GROUP BY process_name
+			ORDER BY SUM(duration_ms) DESC
+		`, fromMs, toMs)
+	case "domain":
+		return db.queryWindowSummary(ctx, `
+			SELECT COALESCE(NULLIF(domain, ''), process_name), SUM(duration_ms), COUNT(1)
+			FROM window_events
+			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0
+			GROUP BY COALESCE(NULLIF(domain, ''), process_name)
+			ORDER BY SUM(duration_ms) DESC
+		`, fromMs, toMs)
+	case "hour":
+		return db.queryWindowSummary(ctx, `
+			SELECT strftime('%Y-%m-%dT%H:00Z', start_at / 1000, 'unixepoch') AS hr, SUM(duration_ms), COUNT(1)
+			FROM window_events
+			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0
+			GROUP BY hr
+			ORDER BY hr ASC
+		`, fromMs, toMs)
+	case "project":
+		return db.queryWindowSummary(ctx, `
+			SELECT COALESCE(NULLIF(project, ''), '(unassigned)'),
+			       SUM(COALESCE(end_at, CAST(strftime('%s','now') AS INTEGER) * 1000) - start_at),
+			       COUNT(1)
+			FROM sessions
+			WHERE COALESCE(end_at, CAST(strftime('%s','now') AS INTEGER) * 1000) >= ? AND start_at <= ?
+			GROUP BY COALESCE(NULLIF(project, ''), '(unassigned)')
+			ORDER BY 2 DESC
+		`, fromMs, toMs)
+	default:
+		return nil, fmt.Errorf("unsupported group_by %q (supported: process, domain, project, hour)", groupBy)
+	}
+}
+
+func (db *DB) queryWindowSummary(ctx context.Context, q string, fromMs, toMs int64) ([]SummaryBucket, error) {
+	rows, err := db.readDB.QueryContext(ctx, q, fromMs, toMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]SummaryBucket, 0)
+	for rows.Next() {
+		var b SummaryBucket
+		if err := rows.Scan(&b.Key, &b.DurationMs, &b.EventCount); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) QueryMetricsBucketed(ctx context.Context, deviceID, metric string, fromMs, toMs, stepMs int64) ([]MetricBucket, error) {
+	if stepMs <= 0 {
+		stepMs = 60_000
+	}
+	query := `
+		SELECT (ts / ?) * ? AS bucket_ts, MIN(value), MAX(value), AVG(value), COUNT(1)
+		FROM metric_samples
+		WHERE metric = ? AND ts >= ? AND ts <= ?
+	`
+	args := []any{stepMs, stepMs, metric, fromMs, toMs}
+	if deviceID != "" {
+		query += ` AND device_id = ?`
+		args = append(args, deviceID)
+	}
+	query += ` GROUP BY bucket_ts ORDER BY bucket_ts ASC`
+
+	rows, err := db.readDB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]MetricBucket, 0)
+	for rows.Next() {
+		var b MetricBucket
+		if err := rows.Scan(&b.BucketTS, &b.Min, &b.Max, &b.Avg, &b.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) QueryAssets(ctx context.Context, kind, tier string, fromMs, toMs int64, limit int, withAnnotations bool) ([]AssetWithAnnotations, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 20
+	}
+	query := `
+		SELECT id, kind, device_id, sha256, mime_type, size_bytes, compressed_size,
+		       width, height, duration_ms, file_path, COALESCE(phash, ''),
+		       COALESCE(window_event_id, ''), storage_tier, compression_codec,
+		       COALESCE(archive_uri, ''), captured_at, COALESCE(metadata, '')
+		FROM assets
+		WHERE captured_at >= ? AND captured_at <= ?
+	`
+	args := []any{fromMs, toMs}
+	if kind != "" {
+		query += ` AND kind = ?`
+		args = append(args, kind)
+	}
+	if tier != "" {
+		query += ` AND storage_tier = ?`
+		args = append(args, tier)
+	}
+	query += ` ORDER BY captured_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := db.readDB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]AssetWithAnnotations, 0)
+	ids := make([]string, 0)
+	for rows.Next() {
+		var a model.Asset
+		var metaStr string
+		if err := rows.Scan(
+			&a.ID, &a.Kind, &a.DeviceID, &a.SHA256, &a.MimeType, &a.SizeBytes, &a.CompressedSize,
+			&a.Width, &a.Height, &a.DurationMs, &a.FilePath, &a.Phash,
+			&a.WindowEventID, &a.StorageTier, &a.CompressionCodec,
+			&a.ArchiveURI, &a.CapturedAt, &metaStr,
+		); err != nil {
+			return nil, err
+		}
+		if metaStr != "" {
+			a.Metadata = json.RawMessage(metaStr)
+		}
+		out = append(out, AssetWithAnnotations{Asset: a})
+		ids = append(ids, a.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if withAnnotations && len(ids) > 0 {
+		annMap, err := db.QueryAnnotationsForTargets(ctx, "asset", ids)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out {
+			out[i].Annotations = annMap[out[i].ID]
+		}
+	}
+	return out, nil
+}
+
+func (db *DB) QueryAnnotationsForTargets(ctx context.Context, targetType string, targetIDs []string) (map[string][]model.Annotation, error) {
+	if len(targetIDs) == 0 {
+		return map[string][]model.Annotation{}, nil
+	}
+	placeholders := strings.Repeat("?,", len(targetIDs))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, 0, len(targetIDs)+1)
+	args = append(args, targetType)
+	for _, id := range targetIDs {
+		args = append(args, id)
+	}
+
+	rows, err := db.readDB.QueryContext(ctx, fmt.Sprintf(`
+		SELECT id, target_type, target_id, kind, content, created_by, created_at
+		FROM annotations
+		WHERE target_type = ? AND target_id IN (%s)
+		ORDER BY created_at ASC
+	`, placeholders), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	res := make(map[string][]model.Annotation)
+	for rows.Next() {
+		var a model.Annotation
+		if err := rows.Scan(&a.ID, &a.TargetType, &a.TargetID, &a.Kind, &a.Content, &a.CreatedBy, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		res[a.TargetID] = append(res[a.TargetID], a)
+	}
+	return res, rows.Err()
+}
+
+func (db *DB) StartSession(ctx context.Context, s model.Session) (model.Session, error) {
+	if s.ID == "" || s.Title == "" {
+		return model.Session{}, errors.New("session id and title are required")
+	}
+	if s.StartAt == 0 {
+		s.StartAt = time.Now().UTC().UnixMilli()
+	}
+	if s.Source == "" {
+		s.Source = "manual"
+	}
+
+	tx, err := db.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return model.Session{}, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	// Close any currently open session before starting a new one.
+	if _, err = tx.ExecContext(ctx, `UPDATE sessions SET end_at = ? WHERE end_at IS NULL`, s.StartAt); err != nil {
+		return model.Session{}, err
+	}
+
+	tags, mErr := marshalStringSlice(s.Tags)
+	if mErr != nil {
+		err = mErr
+		return model.Session{}, err
+	}
+	if _, err = tx.ExecContext(ctx, `
+		INSERT INTO sessions (id, project, title, tags, start_at, end_at, note, source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, s.ID, nullableString(s.Project), s.Title, tags, s.StartAt, s.EndAt, nullableString(s.Note), s.Source); err != nil {
+		return model.Session{}, err
+	}
+
+	if err = tx.Commit(); err != nil {
+		return model.Session{}, err
+	}
+	return s, nil
+}
+
+func (db *DB) StopActiveSession(ctx context.Context, endAt int64, note string) (*model.Session, error) {
+	if endAt == 0 {
+		endAt = time.Now().UTC().UnixMilli()
+	}
+	tx, err := db.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	var s model.Session
+	var tagsStr string
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, COALESCE(project, ''), title, COALESCE(tags, ''), start_at, COALESCE(note, ''), source
+		FROM sessions
+		WHERE end_at IS NULL
+		ORDER BY start_at DESC
+		LIMIT 1
+	`).Scan(&s.ID, &s.Project, &s.Title, &tagsStr, &s.StartAt, &s.Note, &s.Source)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = tx.Rollback()
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if tagsStr != "" {
+		_ = json.Unmarshal([]byte(tagsStr), &s.Tags)
+	}
+	if note != "" {
+		if s.Note != "" {
+			s.Note = s.Note + "\n" + note
+		} else {
+			s.Note = note
+		}
+	}
+	s.EndAt = &endAt
+
+	if _, err = tx.ExecContext(ctx, `UPDATE sessions SET end_at = ?, note = ? WHERE id = ?`, endAt, nullableString(s.Note), s.ID); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func (db *DB) BackfillSession(ctx context.Context, s model.Session) (model.Session, error) {
+	if s.ID == "" || s.Title == "" || s.StartAt <= 0 || s.EndAt == nil || *s.EndAt <= s.StartAt {
+		return model.Session{}, errors.New("backfill requires id, title, start_at, and end_at > start_at")
+	}
+	if s.Source == "" {
+		s.Source = "away_prompt"
+	}
+	tags, err := marshalStringSlice(s.Tags)
+	if err != nil {
+		return model.Session{}, err
+	}
+	_, err = db.writeDB.ExecContext(ctx, `
+		INSERT OR IGNORE INTO sessions (id, project, title, tags, start_at, end_at, note, source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, s.ID, nullableString(s.Project), s.Title, tags, s.StartAt, *s.EndAt, nullableString(s.Note), s.Source)
+	if err != nil {
+		return model.Session{}, err
+	}
+	return s, nil
+}
+
+func (db *DB) CreateJournalEntry(ctx context.Context, entry model.JournalEntry, links []model.EntityLink) (model.JournalEntry, error) {
+	if entry.ID == "" || entry.BodyMD == "" {
+		return model.JournalEntry{}, errors.New("journal id and body_md are required")
+	}
+	now := time.Now().UTC().UnixMilli()
+	if entry.CreatedAt == 0 {
+		entry.CreatedAt = now
+	}
+	if entry.UpdatedAt == 0 {
+		entry.UpdatedAt = now
+	}
+	if entry.OccurredAt == 0 {
+		entry.OccurredAt = now
+	}
+
+	tx, err := db.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return model.JournalEntry{}, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	tags, mErr := marshalStringSlice(entry.Tags)
+	if mErr != nil {
+		err = mErr
+		return model.JournalEntry{}, err
+	}
+	if _, err = tx.ExecContext(ctx, `
+		INSERT INTO journal_entries (id, title, body_md, occurred_at, created_at, updated_at, tags)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, entry.ID, nullableString(entry.Title), entry.BodyMD, entry.OccurredAt, entry.CreatedAt, entry.UpdatedAt, tags); err != nil {
+		return model.JournalEntry{}, err
+	}
+
+	for _, l := range links {
+		if _, err = tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO entity_links (source_type, source_id, target_type, target_id)
+			VALUES (?, ?, ?, ?)
+		`, l.SourceType, l.SourceID, l.TargetType, l.TargetID); err != nil {
+			return model.JournalEntry{}, err
+		}
+	}
+
+	if err = tx.Commit(); err != nil {
+		return model.JournalEntry{}, err
+	}
+	return entry, nil
+}
+
+func (db *DB) QueryJournalEntries(ctx context.Context, fromMs, toMs int64, limit int) ([]model.JournalEntry, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := db.readDB.QueryContext(ctx, `
+		SELECT id, COALESCE(title, ''), body_md, occurred_at, created_at, updated_at, COALESCE(tags, '')
+		FROM journal_entries
+		WHERE occurred_at >= ? AND occurred_at <= ?
+		ORDER BY occurred_at DESC
+		LIMIT ?
+	`, fromMs, toMs, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.JournalEntry, 0)
+	for rows.Next() {
+		var e model.JournalEntry
+		var tagsStr string
+		if err := rows.Scan(&e.ID, &e.Title, &e.BodyMD, &e.OccurredAt, &e.CreatedAt, &e.UpdatedAt, &tagsStr); err != nil {
+			return nil, err
+		}
+		if tagsStr != "" {
+			_ = json.Unmarshal([]byte(tagsStr), &e.Tags)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) QueryLinksBidirectional(ctx context.Context, nodeType, nodeID string) (incoming []model.EntityLink, outgoing []model.EntityLink, err error) {
+	inRows, err := db.readDB.QueryContext(ctx, `
+		SELECT source_type, source_id, target_type, target_id
+		FROM entity_links
+		WHERE target_type = ? AND target_id = ?
+	`, nodeType, nodeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer inRows.Close()
+	incoming = make([]model.EntityLink, 0)
+	for inRows.Next() {
+		var l model.EntityLink
+		if err := inRows.Scan(&l.SourceType, &l.SourceID, &l.TargetType, &l.TargetID); err != nil {
+			return nil, nil, err
+		}
+		incoming = append(incoming, l)
+	}
+	if err := inRows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	outRows, err := db.readDB.QueryContext(ctx, `
+		SELECT source_type, source_id, target_type, target_id
+		FROM entity_links
+		WHERE source_type = ? AND source_id = ?
+	`, nodeType, nodeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer outRows.Close()
+	outgoing = make([]model.EntityLink, 0)
+	for outRows.Next() {
+		var l model.EntityLink
+		if err := outRows.Scan(&l.SourceType, &l.SourceID, &l.TargetType, &l.TargetID); err != nil {
+			return nil, nil, err
+		}
+		outgoing = append(outgoing, l)
+	}
+	return incoming, outgoing, outRows.Err()
+}
+
+func (db *DB) QueryEntities(ctx context.Context, kind, q string, limit int) ([]model.Entity, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	query := `
+		SELECT id, kind, device_id, external_key, data_hash, data_json, updated_at
+		FROM entities
+		WHERE 1=1
+	`
+	args := make([]any, 0, 3)
+	if kind != "" {
+		query += ` AND kind = ?`
+		args = append(args, kind)
+	}
+	if q != "" {
+		query += ` AND (external_key LIKE ? OR data_json LIKE ?)`
+		pat := "%" + q + "%"
+		args = append(args, pat, pat)
+	}
+	query += ` ORDER BY updated_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := db.readDB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.Entity, 0)
+	for rows.Next() {
+		var e model.Entity
+		var raw string
+		if err := rows.Scan(&e.ID, &e.Kind, &e.DeviceID, &e.ExternalKey, &e.DataHash, &raw, &e.UpdatedAt); err != nil {
+			return nil, err
+		}
+		e.DataJSON = json.RawMessage(raw)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) CreateAnnotation(ctx context.Context, a model.Annotation) (model.Annotation, error) {
+	if a.ID == "" || a.TargetType == "" || a.TargetID == "" || a.Kind == "" || a.Content == "" {
+		return model.Annotation{}, errors.New("annotation missing required fields")
+	}
+	if a.CreatedBy == "" {
+		a.CreatedBy = "agent"
+	}
+	if a.CreatedAt == 0 {
+		a.CreatedAt = time.Now().UTC().UnixMilli()
+	}
+	_, err := db.writeDB.ExecContext(ctx, `
+		INSERT INTO annotations (id, target_type, target_id, kind, content, created_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, a.ID, a.TargetType, a.TargetID, a.Kind, a.Content, a.CreatedBy, a.CreatedAt)
+	if err != nil {
+		return model.Annotation{}, err
+	}
+	return a, nil
+}
+
+func (db *DB) UpdateWindowEventAutoTags(ctx context.Context, updates map[string][]string) (int64, error) {
+	if len(updates) == 0 {
+		return 0, nil
+	}
+	tx, err := db.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	stmt, err := tx.PrepareContext(ctx, `UPDATE window_events SET auto_tags = ? WHERE id = ?`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	var updated int64
+	for evID, tags := range updates {
+		ns, mErr := marshalStringSlice(tags)
+		if mErr != nil {
+			err = mErr
+			return 0, err
+		}
+		res, execErr := stmt.ExecContext(ctx, ns, evID)
+		if execErr != nil {
+			err = execErr
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			updated += n
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
