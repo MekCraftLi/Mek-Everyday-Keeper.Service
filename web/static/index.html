@@ -38,8 +38,12 @@
   </header>
   <main>
     <section class="card">
+      <h2>服务与采集状态（Status）</h2>
+      <div id="statusbar" class="muted">请输入 Bearer Token 并点击刷新</div>
+    </section>
+    <section class="card">
       <h2>应用时长汇总（Summary）</h2>
-      <div id="summary" class="muted">请输入 Bearer Token 并点击刷新</div>
+      <div id="summary" class="muted">-</div>
     </section>
     <section class="card">
       <h2>降噪时间轴（Timeline）</h2>
@@ -58,7 +62,9 @@
     const tokenEl = document.getElementById('token');
     const dateEl = document.getElementById('date');
     tokenEl.value = localStorage.getItem('keeper_token') || '';
-    dateEl.value = new Date().toISOString().slice(0, 10);
+    const nowLocal = new Date();
+    const pad2 = n => String(n).padStart(2, '0');
+    dateEl.value = `${nowLocal.getFullYear()}-${pad2(nowLocal.getMonth() + 1)}-${pad2(nowLocal.getDate())}`;
 
     function fmtDur(ms) {
       const s = Math.round(ms / 1000);
@@ -86,16 +92,21 @@
     }
 
     async function loadAll() {
-      const d = dateEl.value;
-      const from = encodeURIComponent(d + ' 00:00:00');
-      const to = encodeURIComponent(d + ' 23:59:59');
+      const [y, m, day] = dateEl.value.split('-').map(Number);
+      const from = new Date(y, m - 1, day, 0, 0, 0, 0).getTime();
+      const to = new Date(y, m - 1, day, 23, 59, 59, 999).getTime();
       try {
-        const [sum, tl, ast, jrn] = await Promise.all([
+        const [st, sum, tl, ast, jrn] = await Promise.all([
+          apiGet('/api/v1/status'),
           apiGet(`/api/v1/query/summary?from=${from}&to=${to}&group_by=process`),
-          apiGet(`/api/v1/query/timeline?from=${from}&to=${to}&merge_gap_sec=60&min_duration_sec=5`),
+          apiGet(`/api/v1/query/timeline?from=${from}&to=${to}&merge_gap_sec=60&min_duration_sec=1`),
           apiGet(`/api/v1/query/assets?kind=screenshot&from=${from}&to=${to}&limit=12&with_annotations=true`),
           apiGet(`/api/v1/journal?from=${from}&to=${to}&limit=20`)
         ]);
+
+        const c = st.counts || {};
+        document.getElementById('statusbar').innerHTML =
+          `状态: <strong>${esc(st.status)}</strong> · 设备: <strong>${c.devices||0}</strong> · 窗口事件: <strong>${c.window_events||0}</strong> · 截图/资产: <strong>${c.assets||0}</strong> · 系统指标样本: <strong>${c.metric_samples||0}</strong> · 日记: <strong>${c.journal_entries||0}</strong>`;
 
         document.getElementById('summary').innerHTML = sum.buckets.length
           ? `<table><tr><th>应用</th><th>时长</th><th>事件数</th></tr>` +
