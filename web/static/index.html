@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mek Everyday Keeper</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --border: #334155; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    header { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--border); background: #0b1220; flex-wrap: wrap; }
+    header h1 { margin: 0; font-size: 18px; color: var(--accent); }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    input, button { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+    button { background: var(--accent); color: #0b1220; font-weight: 600; cursor: pointer; border: none; }
+    main { max-width: 1200px; margin: 20px auto; padding: 0 16px; display: grid; gap: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .card h2 { margin: 0 0 12px 0; font-size: 15px; color: var(--accent); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+    .shot { background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-size: 12px; }
+    .shot img { width: 100%; border-radius: 4px; display: block; margin-bottom: 6px; cursor: pointer; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .entry { border-bottom: 1px solid var(--border); padding: 10px 0; }
+    .entry:last-child { border-bottom: none; }
+    pre { white-space: pre-wrap; margin: 6px 0 0 0; font-family: inherit; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Mek Everyday Keeper</h1>
+    <div class="controls">
+      <input id="token" type="password" placeholder="Bearer Token" />
+      <input id="date" type="date" />
+      <button onclick="loadAll()">刷新</button>
+    </div>
+  </header>
+  <main>
+    <section class="card">
+      <h2>应用时长汇总（Summary）</h2>
+      <div id="summary" class="muted">请输入 Bearer Token 并点击刷新</div>
+    </section>
+    <section class="card">
+      <h2>降噪时间轴（Timeline）</h2>
+      <div id="timeline" class="muted">-</div>
+    </section>
+    <section class="card">
+      <h2>截图预览（按需缩略图）</h2>
+      <div id="shots" class="grid"></div>
+    </section>
+    <section class="card">
+      <h2>日记记录（Journal）</h2>
+      <div id="journal" class="muted">-</div>
+    </section>
+  </main>
+  <script>
+    const tokenEl = document.getElementById('token');
+    const dateEl = document.getElementById('date');
+    tokenEl.value = localStorage.getItem('keeper_token') || '';
+    dateEl.value = new Date().toISOString().slice(0, 10);
+
+    function fmtDur(ms) {
+      const s = Math.round(ms / 1000);
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+      return (h ? h + 'h ' : '') + (m ? m + 'm ' : '') + sec + 's';
+    }
+    function fmtTime(ms) { return new Date(ms).toLocaleTimeString(); }
+    function esc(s) { return String(s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+    async function apiGet(path) {
+      const tok = tokenEl.value.trim();
+      localStorage.setItem('keeper_token', tok);
+      const res = await fetch(path, { headers: { Authorization: 'Bearer ' + tok } });
+      if (!res.ok) throw new Error(res.status + ' ' + await res.text());
+      return res.json();
+    }
+
+    async function loadImageURL(id, thumb) {
+      const tok = tokenEl.value.trim();
+      const res = await fetch(`/api/v1/assets/${encodeURIComponent(id)}${thumb ? '?thumb=1' : ''}`, {
+        headers: { Authorization: 'Bearer ' + tok }
+      });
+      if (!res.ok) return '';
+      return URL.createObjectURL(await res.blob());
+    }
+
+    async function loadAll() {
+      const d = dateEl.value;
+      const from = encodeURIComponent(d + ' 00:00:00');
+      const to = encodeURIComponent(d + ' 23:59:59');
+      try {
+        const [sum, tl, ast, jrn] = await Promise.all([
+          apiGet(`/api/v1/query/summary?from=${from}&to=${to}&group_by=process`),
+          apiGet(`/api/v1/query/timeline?from=${from}&to=${to}&merge_gap_sec=60&min_duration_sec=5`),
+          apiGet(`/api/v1/query/assets?kind=screenshot&from=${from}&to=${to}&limit=12&with_annotations=true`),
+          apiGet(`/api/v1/journal?from=${from}&to=${to}&limit=20`)
+        ]);
+
+        document.getElementById('summary').innerHTML = sum.buckets.length
+          ? `<table><tr><th>应用</th><th>时长</th><th>事件数</th></tr>` +
+            sum.buckets.map(b => `<tr><td>${esc(b.key)}</td><td>${fmtDur(b.duration_ms)}</td><td>${b.event_count}</td></tr>`).join('') + `</table>`
+          : '<span class="muted">当日暂无记录</span>';
+
+        document.getElementById('timeline').innerHTML = tl.blocks.length
+          ? `<table><tr><th>时间段</th><th>应用</th><th>上下文/域名</th><th>时长</th><th>标签</th></tr>` +
+            tl.blocks.map(b => `<tr><td>${fmtTime(b.start_at)} - ${fmtTime(b.end_at)}</td><td>${esc(b.process_name)}</td><td>${esc(b.document || b.domain || b.sample_title)}</td><td>${fmtDur(b.duration_ms)}</td><td>${esc((b.auto_tags||[]).join(', '))}</td></tr>`).join('') + `</table>`
+          : '<span class="muted">当日暂无时间轴数据</span>';
+
+        const shotsEl = document.getElementById('shots');
+        shotsEl.innerHTML = '';
+        for (const a of (ast.assets || [])) {
+          const card = document.createElement('div');
+          card.className = 'shot';
+          const img = document.createElement('img');
+          img.alt = a.id;
+          img.onclick = async () => { const u = await loadImageURL(a.id, false); if (u) window.open(u, '_blank'); };
+          loadImageURL(a.id, true).then(u => { if (u) img.src = u; });
+          card.appendChild(img);
+          const meta = document.createElement('div');
+          meta.className = 'muted';
+          meta.textContent = `${fmtTime(a.captured_at)} · ${a.storage_tier}`;
+          card.appendChild(meta);
+          shotsEl.appendChild(card);
+        }
+
+        document.getElementById('journal').innerHTML = (jrn.entries || []).length
+          ? jrn.entries.map(e => `<div class="entry"><strong>${esc(e.title || '(无标题)')}</strong> <span class="muted">${new Date(e.occurred_at).toLocaleString()}</span><pre>${esc(e.body_md)}</pre></div>`).join('')
+          : '<span class="muted">当日暂无日记</span>';
+      } catch (err) {
+        document.getElementById('summary').innerHTML = `<span style="color:#f87171">${esc(err.message)}</span>`;
+      }
+    }
+    if (tokenEl.value) loadAll();
+  </script>
+</body>
+</html>

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/client"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/mcp"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/rules"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/version"
 	"gopkg.in/yaml.v3"
@@ -84,6 +85,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdArchive(ctx, cli, args[1:], stdout)
 	case "watch":
 		err = cmdWatch(cli, args[1:], stdout)
+	case "mcp":
+		err = mcp.ServeStdio(context.Background(), cli, os.Stdin, stdout)
 	default:
 		err = fmt.Errorf("unknown subcommand %q", args[0])
 	}
@@ -119,6 +122,7 @@ Commands:
   asset get|restore ...
   archive status|run ...
   watch [--events window,idle,session,journal,asset] [--jsonl]
+  mcp
 `, version.Version)
 }
 

@@ -62,6 +62,14 @@ func TestAuthMiddleware(t *testing.T) {
 		t.Fatalf("expected 401 with wrong token, got %d", rec2.Code)
 	}
 
+	// Root Web UI shell is accessible without Bearer auth (API calls remain protected).
+	webReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	webRec := httptest.NewRecorder()
+	h.ServeHTTP(webRec, webReq)
+	if webRec.Code != http.StatusOK || !bytes.Contains(webRec.Body.Bytes(), []byte("Mek Everyday Keeper")) {
+		t.Fatalf("expected 200 Web UI HTML on /, got %d", webRec.Code)
+	}
+
 	// Valid token -> 200.
 	req3 := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
 	req3.Header.Set("Authorization", "Bearer "+token)

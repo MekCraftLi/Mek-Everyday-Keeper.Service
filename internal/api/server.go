@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/archive"
@@ -12,6 +13,7 @@ import (
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/version"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/web"
 )
 
 type Server struct {
@@ -84,8 +86,15 @@ func (s *Server) registerRoutes() {
 }
 
 func (s *Server) Handler() http.Handler {
-	h := BodyLimitAndGzipMiddleware(s.cfg.Server.MaxBodyBytes, s.mux)
-	return AuthMiddleware(s.cfg.Server.AuthToken, h)
+	apiHandler := AuthMiddleware(s.cfg.Server.AuthToken, BodyLimitAndGzipMiddleware(s.cfg.Server.MaxBodyBytes, s.mux))
+	webHandler := web.Handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			apiHandler.ServeHTTP(w, r)
+			return
+		}
+		webHandler.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
