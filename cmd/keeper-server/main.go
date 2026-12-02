@@ -1,11 +1,81 @@
 package main
 
 import (
-	"fmt"
+	"context"
+	"errors"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/api"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/version"
 )
 
 func main() {
-	fmt.Printf("%s v%s\n", version.ServiceName, version.Version)
+	cfgPath := flag.String("config", "", "path to YAML configuration file")
+	flag.Parse()
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+
+	db, err := sqlite.Open(cfg.Storage.DBPath)
+	if err != nil {
+		log.Fatalf("open sqlite: %v", err)
+	}
+	defer func() {
+		if cerr := db.Close(); cerr != nil {
+			log.Printf("close sqlite: %v", cerr)
+		}
+	}()
+
+	assetStore, err := assets.NewStore(cfg.Storage.AssetsDir)
+	if err != nil {
+		log.Fatalf("init asset store: %v", err)
+	}
+
+	apiSrv := api.NewServer(cfg, db, assetStore)
+	httpSrv := &http.Server{
+		Addr:              cfg.Server.Listen,
+		Handler:           apiSrv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       time.Duration(cfg.Server.ReadTimeoutSec) * time.Second,
+		WriteTimeout:      time.Duration(cfg.Server.WriteTimeoutSec) * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("%s v%s listening on %s (db=%s)", version.ServiceName, version.Version, cfg.Server.Listen, cfg.Storage.DBPath)
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case sig := <-sigCh:
+		log.Printf("received signal %s, shutting down...", sig)
+	case err := <-errCh:
+		if err != nil {
+			log.Fatalf("http server error: %v", err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := httpSrv.Shutdown(ctx); err != nil {
+		log.Printf("graceful shutdown error: %v", err)
+	}
 }
