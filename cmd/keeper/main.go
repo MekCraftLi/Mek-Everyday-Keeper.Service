@@ -80,6 +80,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdRules(ctx, cli, args[1:], stdout)
 	case "asset":
 		err = cmdAsset(ctx, cli, args[1:], stdout)
+	case "archive":
+		err = cmdArchive(ctx, cli, args[1:], stdout)
 	case "watch":
 		err = cmdWatch(cli, args[1:], stdout)
 	default:
@@ -114,7 +116,8 @@ Commands:
   journal add|list ...
   annotate <target_type> <target_id> --kind <kind> --content <text> [--by agent] [--json]
   rules apply [--from ...] [--to ...] [--rules-file path] [--dry-run] [--json]
-  asset get <id> --out <path> [--thumb] [--json]
+  asset get|restore ...
+  archive status|run ...
   watch [--events window,idle,session,journal,asset] [--jsonl]
 `, version.Version)
 }
@@ -536,37 +539,97 @@ func cmdRules(ctx context.Context, cli *client.Client, args []string, stdout io.
 }
 
 func cmdAsset(ctx context.Context, cli *client.Client, args []string, stdout io.Writer) error {
-	if len(args) == 0 || args[0] != "get" {
-		return errors.New("usage: keeper asset get <id> --out <path> [--thumb] [--json]")
+	if len(args) == 0 {
+		return errors.New("usage: keeper asset get|restore ...")
 	}
-	fs := flag.NewFlagSet("asset get", flag.ContinueOnError)
-	outPath := fs.String("out", "", "output file path")
-	thumb := fs.Bool("thumb", false, "request thumbnail")
-	asJSON := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(reorderFlags(args[1:])); err != nil {
-		return err
+	switch args[0] {
+	case "get":
+		fs := flag.NewFlagSet("asset get", flag.ContinueOnError)
+		outPath := fs.String("out", "", "output file path")
+		thumb := fs.Bool("thumb", false, "request thumbnail")
+		asJSON := fs.Bool("json", false, "output JSON")
+		if err := fs.Parse(reorderFlags(args[1:])); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 || *outPath == "" {
+			return errors.New("asset id and --out path are required")
+		}
+		q := url.Values{}
+		if *thumb {
+			q.Set("thumb", "1")
+		}
+		n, sha, err := cli.DownloadToFile(ctx, "/api/v1/assets/"+fs.Arg(0), q, *outPath)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writePrettyJSON(stdout, map[string]any{
+				"id":         fs.Arg(0),
+				"out":        *outPath,
+				"size_bytes": n,
+				"sha256":     sha,
+			})
+		}
+		fmt.Fprintf(stdout, "saved %s (%d bytes)\n", *outPath, n)
+		return nil
+	case "restore":
+		fs := flag.NewFlagSet("asset restore", flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "output JSON")
+		if err := fs.Parse(reorderFlags(args[1:])); err != nil {
+			return err
+		}
+		if fs.NArg() < 1 {
+			return errors.New("usage: keeper asset restore <id> [--json]")
+		}
+		data, _, err := cli.DoJSON(ctx, http.MethodPost, "/api/v1/assets/"+fs.Arg(0)+"/restore", nil, nil)
+		if err != nil {
+			return err
+		}
+		return printResponse(stdout, data, *asJSON)
+	default:
+		return fmt.Errorf("unknown asset subcommand %q", args[0])
 	}
-	if fs.NArg() < 1 || *outPath == "" {
-		return errors.New("asset id and --out path are required")
+}
+
+func cmdArchive(ctx context.Context, cli *client.Client, args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("usage: keeper archive status|run ...")
 	}
-	q := url.Values{}
-	if *thumb {
-		q.Set("thumb", "1")
-	}
-	n, sha, err := cli.DownloadToFile(ctx, "/api/v1/assets/"+fs.Arg(0), q, *outPath)
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		return writePrettyJSON(stdout, map[string]any{
-			"id":         fs.Arg(0),
-			"out":        *outPath,
-			"size_bytes": n,
-			"sha256":     sha,
+	switch args[0] {
+	case "status":
+		fs := flag.NewFlagSet("archive status", flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "output JSON")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		data, _, err := cli.DoJSON(ctx, http.MethodGet, "/api/v1/archive/status", nil, nil)
+		if err != nil {
+			return err
+		}
+		return printResponse(stdout, data, *asJSON)
+	case "run":
+		fs := flag.NewFlagSet("archive run", flag.ContinueOnError)
+		tier := fs.String("tier", "cold", "warm|cold")
+		olderDays := fs.Int("older-than-days", 90, "archive assets older than N days (0 = all)")
+		limit := fs.Int("limit", 100, "max assets per run")
+		dryRun := fs.Bool("dry-run", false, "preview only")
+		asJSON := fs.Bool("json", false, "output JSON")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		data, _, err := cli.DoJSON(ctx, http.MethodPost, "/api/v1/archive/run", nil, map[string]any{
+			"tier":            *tier,
+			"older_than_days": *olderDays,
+			"limit":           *limit,
+			"dry_run":         *dryRun,
 		})
+		if err != nil {
+			return err
+		}
+		return printResponse(stdout, data, *asJSON)
+	default:
+		return fmt.Errorf("unknown archive subcommand %q", args[0])
 	}
-	fmt.Fprintf(stdout, "saved %s (%d bytes)\n", *outPath, n)
-	return nil
 }
 
 func cmdWatch(cli *client.Client, args []string, stdout io.Writer) error {

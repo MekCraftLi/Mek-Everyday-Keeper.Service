@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/api"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/archive"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
@@ -43,6 +44,13 @@ func main() {
 	}
 
 	apiSrv := api.NewServer(cfg, db, assetStore)
+	if cfg.Archive.Enabled {
+		archiver, err := archive.NewManager(db, assetStore, cfg.Storage.ColdDir, time.Duration(cfg.Archive.TaskTimeoutSec)*time.Second)
+		if err != nil {
+			log.Fatalf("init archive manager: %v", err)
+		}
+		apiSrv.SetArchiver(archiver)
+	}
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.Listen,
 		Handler:           apiSrv.Handler(),

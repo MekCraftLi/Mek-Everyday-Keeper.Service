@@ -207,10 +207,20 @@ func (s *Server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fullPath := s.assetStore.FullPath(a.FilePath)
-	if !s.assetStore.Exists(a.FilePath) {
-		writeError(w, http.StatusNotFound, "file_missing", "asset file not available in hot storage")
-		return
+	var fullPath string
+	if s.archiver != nil {
+		var rErr error
+		fullPath, rErr = s.archiver.ResolveReadablePath(r.Context(), a)
+		if rErr != nil {
+			writeError(w, http.StatusNotFound, "file_missing", rErr.Error())
+			return
+		}
+	} else {
+		fullPath = s.assetStore.FullPath(a.FilePath)
+		if !s.assetStore.Exists(a.FilePath) {
+			writeError(w, http.StatusNotFound, "file_missing", "asset file not available in hot storage")
+			return
+		}
 	}
 
 	wantThumb := r.URL.Query().Get("thumb") == "1" || strings.EqualFold(r.URL.Query().Get("thumb"), "true")

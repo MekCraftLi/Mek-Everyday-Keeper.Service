@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/archive"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/events"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/rules"
@@ -17,6 +18,7 @@ type Server struct {
 	cfg        config.Config
 	db         *sqlite.DB
 	assetStore *assets.Store
+	archiver   *archive.Manager
 	thumbCache *assets.ThumbCache
 	ruleEngine *rules.Engine
 	bus        *events.Bus
@@ -44,6 +46,10 @@ func NewServer(cfg config.Config, db *sqlite.DB, assetStore *assets.Store) *Serv
 	return s
 }
 
+func (s *Server) SetArchiver(m *archive.Manager) {
+	s.archiver = m
+}
+
 func (s *Server) SetRuleEngine(eng *rules.Engine) {
 	s.ruleEngine = eng
 }
@@ -64,6 +70,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/query/links", s.handleQueryLinks)
 	s.mux.HandleFunc("GET /api/v1/query/entities", s.handleQueryEntities)
 	s.mux.HandleFunc("GET /api/v1/assets/{id}", s.handleGetAsset)
+	s.mux.HandleFunc("POST /api/v1/assets/{id}/restore", s.handleRestoreAsset)
+	s.mux.HandleFunc("GET /api/v1/archive/status", s.handleArchiveStatus)
+	s.mux.HandleFunc("POST /api/v1/archive/run", s.handleArchiveRun)
 	s.mux.HandleFunc("POST /api/v1/journal", s.handleCreateJournal)
 	s.mux.HandleFunc("GET /api/v1/journal", s.handleListJournal)
 	s.mux.HandleFunc("POST /api/v1/annotations", s.handleCreateAnnotation)
