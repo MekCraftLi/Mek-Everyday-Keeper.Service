@@ -1,0 +1,23 @@
+# Mek-Everyday-Keeper Service configuration example
+# Copy to config.local.yaml and replace auth_token before running.
+
+server:
+  listen: "127.0.0.1:8780"
+  auth_token: "change-me-to-a-strong-random-token"
+  read_timeout_sec: 30
+  write_timeout_sec: 60
+  max_body_bytes: 536870912 # 512 MiB for streaming asset uploads
+
+storage:
+  data_dir: "./data"
+  db_path: "./data/keeper.db"
+  assets_dir: "./data/assets"
+  cold_dir: "./data/cold"
+  thumb_cache_max_mb: 256
+
+archive:
+  enabled: true
+  worker_concurrency: 1
+  task_timeout_sec: 300
+  warm_after_days: 30
+  cold_after_days: 90
