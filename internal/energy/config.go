@@ -211,6 +211,11 @@ func UpdatePublicConfig(p Paths, patch map[string]any) (AppConfig, error) {
 			cfg.Sampling.AcIntervalSeconds = v
 		}
 	}
+	if feishu, ok := patch["feishu"].(map[string]any); ok {
+		if b, ok := feishu["enabled"].(bool); ok {
+			cfg.Feishu.Enabled = b
+		}
+	}
 	if err := SaveAppConfig(p, cfg); err != nil {
 		return cfg, err
 	}
@@ -218,48 +223,91 @@ func UpdatePublicConfig(p Paths, patch map[string]any) (AppConfig, error) {
 }
 
 func GetCredStatus(credPath string) map[string]any {
+	st, err := os.Stat(credPath)
+	if err != nil {
+		return map[string]any{"configured": false, "state": "missing", "error": fmt.Sprintf("缺少电表凭据文件 %s", filepath.Base(credPath))}
+	}
 	raw, err := os.ReadFile(credPath)
 	if err != nil {
-		return map[string]any{"configured": false, "error": fmt.Sprintf("缺少电表凭据文件 %s", filepath.Base(credPath))}
+		return map[string]any{"configured": false, "state": "invalid", "error": fmt.Sprintf("缺少电表凭据文件 %s", filepath.Base(credPath))}
 	}
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return map[string]any{"configured": false, "error": "qf.cred.json 解析失败"}
+		return map[string]any{"configured": false, "state": "invalid", "error": "qf.cred.json 解析失败"}
 	}
 	urlStr, _ := obj["url"].(string)
 	hdrs, _ := obj["headers"].(map[string]any)
+	fields, _ := obj["fields"].(map[string]any)
+	balPath, _ := fields["balance"].(string)
+	pwrPath, _ := fields["power"].(string)
+	method := "GET"
+	if m, ok := obj["method"].(string); ok && strings.TrimSpace(m) != "" {
+		method = strings.ToUpper(strings.TrimSpace(m))
+	}
+	ready := strings.TrimSpace(urlStr) != "" && len(hdrs) > 0 && (strings.TrimSpace(balPath) != "" || strings.TrimSpace(pwrPath) != "")
+	stateStr := "ready"
+	if !ready {
+		stateStr = "invalid"
+	}
 	return map[string]any{
-		"configured": strings.TrimSpace(urlStr) != "" && len(hdrs) > 0,
+		"configured": ready,
+		"state":      stateStr,
+		"updated_ts": st.ModTime().Unix(),
+		"method":     method,
+		"fields":     map[string]any{"balance": strings.TrimSpace(balPath) != "", "power": strings.TrimSpace(pwrPath) != ""},
+		"message":    "凭据文件已就绪",
 	}
 }
 
 func GetAcConfigStatus(acPath string) map[string]any {
 	raw, err := os.ReadFile(acPath)
 	if err != nil {
-		return map[string]any{"configured": false, "enabled": false}
+		return map[string]any{"configured": false, "enabled": false, "state": "missing"}
 	}
 	var obj map[string]any
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		return map[string]any{"configured": false, "enabled": false, "error": "midea_ac.json 解析失败"}
+		return map[string]any{"configured": false, "enabled": false, "state": "invalid", "error": "midea_ac.json 解析失败"}
 	}
 	enabled := true
 	if b, ok := obj["enabled"].(bool); ok {
 		enabled = b
 	}
 	name, _ := obj["name"].(string)
+	if name == "" {
+		name = "美的空调"
+	}
 	ip, _ := obj["ip_address"].(string)
 	mode := "direct"
+	var sshTarget any
 	if tr, ok := obj["transport"].(map[string]any); ok {
 		if m, ok := tr["mode"].(string); ok && strings.TrimSpace(m) != "" {
 			mode = m
 		}
+		sshTarget = tr["ssh_target"]
+	}
+	stateStr := "ready"
+	if !enabled {
+		stateStr = "disabled"
+	}
+	proto := 3
+	if p := ParseNumber(obj["protocol"]); p != nil {
+		proto = int(*p)
 	}
 	return map[string]any{
 		"configured":     true,
 		"enabled":        enabled,
+		"state":          stateStr,
+		"name":           name,
 		"device_name":    name,
+		"device_id":      obj["device_id"],
+		"model":          obj["model"],
+		"sn":             obj["sn"],
+		"protocol":       proto,
 		"ip_address":     ip,
+		"candidate_ips":  obj["candidate_ips"],
 		"transport_mode": mode,
+		"ssh_target":     sshTarget,
+		"message":        "空调直连已就绪",
 	}
 }
 

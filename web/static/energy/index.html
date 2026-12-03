@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>能源驾驶舱 · Mek-Station</title>
+  <link rel="stylesheet" href="/energy/style.css?v=5" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Floating Navigation Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" fill="rgba(56,189,248,0.18)" />
+            </svg>
+          </div>
+          <div>
+            <h1>能源与环境驾驶舱</h1>
+            <div class="brand-sub">
+              <span id="statusBadge" class="pill pill-muted"><span class="pill-dot"></span>加载中</span>
+              <span class="sep">·</span>
+              <button type="button" id="btnQuickInterval" class="pill-btn" title="点击修改定时采样间隔">
+                <span id="samplingIntervalLabel">每 90 分钟采样</span> ✎
+              </button>
+              <span class="sep">·</span>
+              <span id="nextSampleInfo" class="tabular">下次：--</span>
+            </div>
+          </div>
+        </div>
+
+        <nav class="nav-tabs" aria-label="页面切换">
+          <a href="/energy/" class="nav-tab active">⚡ 总览看板</a>
+          <a href="/energy/ac" class="nav-tab">❄️ 空调详览</a>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <div class="range-group" role="group" aria-label="时间范围">
+          <button class="range-btn" data-range="24h">24h</button>
+          <button class="range-btn active" data-range="7d">7天</button>
+          <button class="range-btn" data-range="30d">30天</button>
+          <button class="range-btn" data-range="all">全部</button>
+        </div>
+        <button id="btnSample" class="btn btn-primary">立即采样</button>
+        <button id="btnSettings" class="btn btn-ghost">设置</button>
+      </div>
+    </header>
+
+    <!-- Dynamic Setup / Error Banner -->
+    <section id="alertBanner" class="banner hidden"></section>
+
+    <!-- ROW 1: Hero Bento Trio (5 + 4 + 3) -->
+    <section class="bento-grid">
+      <!-- Card A: Energy Fuel Tank & Runway -->
+      <article class="card card-fuel col-5">
+        <div class="card-eyebrow">
+          <span class="eyebrow-label">电费续航与安全余量</span>
+          <span id="fuelPriceBadge" class="pill pill-cyan">--</span>
+        </div>
+
+        <div class="fuel-hero-row">
+          <div class="hero-num-group">
+            <span class="hero-currency">¥</span>
+            <span class="hero-number val-cyan" id="kpiBalance">--</span>
+          </div>
+          <div class="hero-secondary-readout">
+            <div class="hero-sec-val" id="kpiPower">-- 度</div>
+            <div class="hero-sec-sub" id="kpiMeterReportTime">表计上报 --</div>
+          </div>
+        </div>
+
+        <div class="fuel-bar-section">
+          <div class="fuel-bar-track" id="fuelTrack">
+            <div class="fuel-zone-cutoff" id="fuelZoneCutoff" style="width: 16.6%;"></div>
+            <div class="fuel-zone-warn" id="fuelZoneWarn" style="left: 16.6%; width: 16.6%;"></div>
+            <div class="fuel-bar-fill" id="fuelBarFill" style="width: 0%;"></div>
+          </div>
+          <div class="fuel-bar-labels">
+            <span class="lbl-danger" id="fuelLblCutoff">断电线 10 度</span>
+            <span class="lbl-warn" id="fuelLblWarn">预警线 20 度</span>
+            <span class="lbl-safe" id="fuelLblCurrent">当前 --</span>
+          </div>
+        </div>
+
+        <div class="micro-stats-row">
+          <div>
+            <div class="micro-stat-label">距断电可用</div>
+            <div class="micro-stat-val" id="microSafeRemain">--</div>
+            <div class="micro-stat-sub" id="microSafeRemainSub">--</div>
+          </div>
+          <div>
+            <div class="micro-stat-label">预计可用续航</div>
+            <div class="micro-stat-val" id="microEstDays">--</div>
+            <div class="micro-stat-sub" id="microAvgDaily">日均 --</div>
+          </div>
+          <div>
+            <div class="micro-stat-label">表计累计用量</div>
+            <div class="micro-stat-val" id="microMeterDay">--</div>
+            <div class="micro-stat-sub" id="microMeterMonth">本月 --</div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Card B: Radial Speedometer Gauge + Live Load Split -->
+      <article class="card card-gauge col-4" id="kpiRateCard">
+        <div class="card-eyebrow">
+          <span class="eyebrow-label">用电速度仪表</span>
+          <span id="rateStatusPill" class="pill pill-muted">计算中</span>
+        </div>
+
+        <div class="gauge-stage">
+          <svg id="rateGaugeSvg" class="gauge-svg" viewBox="0 0 240 154" aria-label="用电速度仪表盘"></svg>
+        </div>
+
+        <div class="load-split-box">
+          <div class="load-split-head">
+            <span>全屋实时负荷拆解</span>
+            <strong id="loadSplitTotal" class="tabular">--</strong>
+          </div>
+          <div class="load-split-track">
+            <div class="load-seg-ac" id="loadSegAc" style="width: 0%;"></div>
+            <div class="load-seg-other" id="loadSegOther" style="width: 100%;"></div>
+          </div>
+          <div class="load-split-legend">
+            <span><i class="dot-inline" style="background: var(--violet);"></i>空调 <strong id="loadAcVal">--</strong></span>
+            <span><i class="dot-inline" style="background: var(--cyan);"></i>其他电器 <strong id="loadOtherVal">--</strong></span>
+          </div>
+        </div>
+      </article>
+
+      <!-- Card C: Mini Thermostat Widget -->
+      <article class="card card-thermostat col-3" id="thermoCard">
+        <div class="card-eyebrow">
+          <span class="eyebrow-label" id="thermoName">壁挂式空调</span>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <button type="button" id="btnSampleAC" class="btn btn-ghost btn-sm" title="单独刷新空调状态">↻</button>
+            <a href="/energy/ac" class="btn btn-ghost btn-sm">详览 →</a>
+          </div>
+        </div>
+
+        <div class="mini-dial-wrap">
+          <svg id="miniThermoSvg" class="mini-dial-svg" viewBox="0 0 180 180" aria-label="空调恒温盘"></svg>
+        </div>
+
+        <div class="thermo-footer-grid">
+          <div>
+            <div class="thermo-mini-label">实时功率</div>
+            <div class="thermo-mini-val" id="thermoPower" style="color: var(--violet);">--</div>
+          </div>
+          <div>
+            <div class="thermo-mini-label">室外温度</div>
+            <div class="thermo-mini-val" id="thermoOutdoor" style="color: var(--cyan);">--</div>
+          </div>
+          <div>
+            <div class="thermo-mini-label">空调累计</div>
+            <div class="thermo-mini-val" id="thermoEnergy" style="color: var(--amber-bright);">--</div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ROW 2: Crown Jewel Correlated Hero Chart (12 cols) -->
+    <section class="bento-grid">
+      <article class="card col-12">
+        <div class="card-head">
+          <div>
+            <h2>全屋用电速度 × 空调实时功率 · 联动趋势</h2>
+            <p class="card-desc">同一物理坐标轴叠加对比全屋区间平均消耗与空调实时负载，红色虚线为飞书超速告警阈值</p>
+          </div>
+          <div class="head-actions">
+            <div class="metric-toggle" id="overlayAcToggle">
+              <button class="toggle-btn active" data-overlay="on">叠加空调功率</button>
+              <button class="toggle-btn" data-overlay="off">仅看电表</button>
+            </div>
+            <div class="metric-toggle" id="rateMetricToggle">
+              <button class="toggle-btn active" data-metric="power">度/小时 (kW)</button>
+              <button class="toggle-btn" data-metric="balance">元/小时</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-legend-strip">
+          <span class="legend-item"><span class="legend-swatch-bar" style="background: rgba(56,189,248,0.75);"></span>全屋正常速率</span>
+          <span class="legend-item"><span class="legend-swatch-bar" style="background: rgba(251,113,133,0.85);"></span>超过告警阈值</span>
+          <span class="legend-item" id="legendAcOverlay"><span class="legend-swatch" style="background: #a78bfa;"></span>空调实时负载（折算同单位）</span>
+          <span class="legend-item" style="color: var(--coral);"><span class="legend-swatch-dash"></span>飞书告警线</span>
+        </div>
+
+        <div class="canvas-wrap canvas-wrap-hero">
+          <canvas id="rateChart"></canvas>
+          <div id="rateEmpty" class="chart-empty hidden">暂无速率数据（需至少 2 次间隔 ≥ 5 分钟的有效采样）</div>
+          <div id="rateTooltip" class="tooltip hidden"></div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ROW 3: Balance Trend (7) + Daily Consumption (5) -->
+    <section class="bento-grid">
+      <article class="card col-7">
+        <div class="card-head">
+          <div>
+            <h2>余额与剩余电量走势</h2>
+            <p class="card-desc">平滑曲线追踪续航消耗，琥珀虚线为预警线，红色虚线为自动断电线，绿色菱形标注充值</p>
+          </div>
+          <div class="metric-toggle" id="levelMetricToggle">
+            <button class="toggle-btn active" data-metric="balance">电费余额 (¥)</button>
+            <button class="toggle-btn" data-metric="power">剩余电量 (度)</button>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="balanceChart"></canvas>
+          <div id="balanceEmpty" class="chart-empty hidden">暂无采样数据</div>
+          <div id="balanceTooltip" class="tooltip hidden"></div>
+        </div>
+      </article>
+
+      <article class="card col-5">
+        <div class="card-head">
+          <div>
+            <h2>近 14 天每日消耗</h2>
+            <p class="card-desc">自动剔除充值跳变，按自然日汇总消耗量与峰值速度</p>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="dailyChart"></canvas>
+          <div id="dailyEmpty" class="chart-empty hidden">暂无日统计数据</div>
+          <div id="dailyTooltip" class="tooltip hidden"></div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ROW 4: Samples Log (7) + Feishu Alerts Feed (5) -->
+    <section class="bento-grid">
+      <article class="card col-7">
+        <div class="card-head">
+          <div>
+            <h2>采样明细记录</h2>
+            <p class="card-desc" id="samplesMeta">显示最近 40 条采样记录</p>
+          </div>
+          <div class="head-actions">
+            <div class="metric-toggle" id="tableTabToggle">
+              <button class="toggle-btn active" data-tab="meter">电表采样</button>
+              <button class="toggle-btn" data-tab="ac">空调采样</button>
+            </div>
+            <a id="btnExportCsv" href="/api/export.csv" class="btn btn-ghost btn-sm">导出 CSV</a>
+          </div>
+        </div>
+
+        <div id="meterTableWrap" class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>状态</th>
+                <th class="num">剩余电费</th>
+                <th class="num">剩余电量</th>
+                <th class="num">区间消耗</th>
+                <th class="num">耗电速率</th>
+                <th>来源</th>
+              </tr>
+            </thead>
+            <tbody id="samplesTableBody">
+              <tr><td colspan="7" class="empty-cell">加载中…</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div id="acTableWrap" class="table-scroll hidden">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>状态</th>
+                <th>模式</th>
+                <th class="num">设定 / 室内 / 室外</th>
+                <th class="num">实时功率</th>
+                <th class="num">累计电量</th>
+                <th>来源</th>
+              </tr>
+            </thead>
+            <tbody id="acTableBody">
+              <tr><td colspan="7" class="empty-cell">暂无空调采样记录</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="card col-5">
+        <div class="card-head">
+          <div>
+            <h2>飞书告警与推送日志</h2>
+            <p class="card-desc" id="feishuStatusDesc">通道状态检测中…</p>
+          </div>
+          <button id="btnTestNotify" class="btn btn-ghost btn-sm">测试飞书</button>
+        </div>
+        <div class="alerts-list" id="alertsList">
+          <div class="empty-inline">暂无飞书告警或测试记录</div>
+        </div>
+      </article>
+    </section>
+
+    <footer class="footer">
+      <span>Mek-Station · <code>~/services/power-meter</code> · 全房通电表 + 美的空调 V3 局域网遥测</span>
+      <span id="lastRefreshText" class="tabular">数据更新于：--</span>
+    </footer>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="settingsTitle">采样频率与告警推送设置</h3>
+        <button id="btnCloseModal" class="icon-btn" aria-label="关闭">✕</button>
+      </div>
+      <form id="settingsForm" class="settings-form">
+        <div class="form-row-check">
+          <label><input type="checkbox" id="cfgAlertsEnabled" /> 启用异常检测与告警</label>
+          <label><input type="checkbox" id="cfgFeishuEnabled" /> 启用飞书消息推送</label>
+        </div>
+
+        <div class="form-grid">
+          <label class="field field-full">
+            <span>定时采样间隔（分钟，5 ~ 1440）</span>
+            <div class="interval-input-row">
+              <input type="number" step="1" min="5" max="1440" id="cfgIntervalMinutes" required />
+              <div class="preset-row">
+                <button type="button" class="preset-chip" data-interval="15">15m</button>
+                <button type="button" class="preset-chip" data-interval="30">30m</button>
+                <button type="button" class="preset-chip" data-interval="60">60m</button>
+                <button type="button" class="preset-chip" data-interval="90">90m</button>
+                <button type="button" class="preset-chip" data-interval="120">120m</button>
+                <button type="button" class="preset-chip" data-interval="180">180m</button>
+              </div>
+            </div>
+            <small>保存后自动更新并重启 systemd 定时任务（电表查询频率）</small>
+          </label>
+          <label class="field field-full">
+            <span>空调采样间隔（秒，10 ~ 3600）</span>
+            <div class="interval-input-row">
+              <input type="number" step="1" min="10" max="3600" id="cfgAcIntervalSeconds" required />
+              <div class="preset-row">
+                <button type="button" class="preset-chip ac-preset-chip" data-ac-interval="15">15s</button>
+                <button type="button" class="preset-chip ac-preset-chip" data-ac-interval="30">30s</button>
+                <button type="button" class="preset-chip ac-preset-chip" data-ac-interval="60">60s</button>
+                <button type="button" class="preset-chip ac-preset-chip" data-ac-interval="120">2m</button>
+                <button type="button" class="preset-chip ac-preset-chip" data-ac-interval="300">5m</button>
+              </div>
+            </div>
+            <small>本地局域网持久隧道采集，保存后下一周期自动生效</small>
+          </label>
+          <label class="field">
+            <span>消费速度告警阈值（元/小时）</span>
+            <input type="number" step="0.01" min="0" id="cfgMaxBalRate" placeholder="留空表示不启用" />
+            <small>区间平均消费速度超过此值即发飞书</small>
+          </label>
+          <label class="field">
+            <span>耗电速度告警阈值（度/小时）</span>
+            <input type="number" step="0.01" min="0" id="cfgMaxPwrRate" placeholder="留空表示不启用" />
+            <small>等价于全屋平均功率（kW）</small>
+          </label>
+          <label class="field">
+            <span>低余额告警阈值（元）</span>
+            <input type="number" step="0.1" min="0" id="cfgLowBal" placeholder="留空表示不启用" />
+          </label>
+          <label class="field">
+            <span>低电量告警阈值（度）</span>
+            <input type="number" step="0.1" min="0" id="cfgLowPwr" placeholder="留空表示不启用" />
+          </label>
+          <label class="field">
+            <span>同类告警冷却时间（分钟）</span>
+            <input type="number" step="1" min="5" max="10080" id="cfgCooldown" />
+          </label>
+          <label class="field">
+            <span>连续失败告警次数</span>
+            <input type="number" step="1" min="1" max="20" id="cfgConsecErr" />
+          </label>
+        </div>
+
+        <div class="form-row-check">
+          <label><input type="checkbox" id="cfgNotifyAuth" /> Token 过期（HTTP 401/403）时立刻飞书提醒</label>
+        </div>
+
+        <div class="modal-foot">
+          <span class="modal-hint">凭据位于 <code>config/qf.cred.json</code> 与 <code>config/midea_ac.json</code></span>
+          <div class="modal-btns">
+            <button type="button" id="btnCancelModal" class="btn btn-ghost">取消</button>
+            <button type="submit" class="btn btn-primary">保存设置</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/energy/app.js?v=5"></script>
+</body>
+</html>

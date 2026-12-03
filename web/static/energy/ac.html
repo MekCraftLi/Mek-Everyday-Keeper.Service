@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>空调详览 · Mek-Station</title>
+  <link rel="stylesheet" href="/energy/style.css?v=5" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Floating Navigation Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true" style="background: linear-gradient(140deg, rgba(167,139,250,0.24), rgba(56,189,248,0.2)); border-color: rgba(167,139,250,0.38);">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93L4.93 19.07" />
+            </svg>
+          </div>
+          <div>
+            <h1 id="acPageTitle">壁挂式空调 · 气候遥测</h1>
+            <div class="brand-sub">
+              <span id="acPageStatus" class="pill pill-muted"><span class="pill-dot"></span>加载中</span>
+              <span class="sep">·</span>
+              <span id="acPageInterval">同步定时采样</span>
+              <span class="sep">·</span>
+              <span id="acPageUpdated" class="tabular">最近：--</span>
+            </div>
+          </div>
+        </div>
+
+        <nav class="nav-tabs" aria-label="页面切换">
+          <a href="/energy/" class="nav-tab">⚡ 总览看板</a>
+          <a href="/energy/ac" class="nav-tab active">❄️ 空调详览</a>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <div class="range-group" role="group" aria-label="时间范围">
+          <button class="range-btn" data-range="24h">24h</button>
+          <button class="range-btn active" data-range="7d">7天</button>
+          <button class="range-btn" data-range="30d">30天</button>
+          <button class="range-btn" data-range="all">全部</button>
+        </div>
+        <button id="btnSampleAC" class="btn btn-primary">立即采空调</button>
+        <a href="/api/ac/export.csv" class="btn btn-ghost">导出 CSV</a>
+      </div>
+    </header>
+
+    <!-- Offline / Error Banner -->
+    <section id="acBanner" class="banner hidden"></section>
+
+    <!-- ROW 1: Flagship Climate Instrument Trio (5 + 4 + 3) -->
+    <section class="bento-grid">
+      <!-- Card A: Thermostat Dial & Thermal Gradient -->
+      <article class="card card-thermostat col-5" id="acHeroThermoCard">
+        <div class="card-eyebrow">
+          <span class="eyebrow-label">恒温表盘与室内外热力学</span>
+          <span id="acModePill" class="pill pill-muted">--</span>
+        </div>
+
+        <div class="ac-hero-dial-wrap">
+          <svg id="bigThermoSvg" class="big-dial-svg" viewBox="0 0 220 220" aria-label="空调恒温表盘"></svg>
+
+          <div class="thermal-spectrum-box">
+            <div class="thermal-endpoints">
+              <div>
+                <div class="thermal-end-label">室外气温</div>
+                <div class="thermal-end-val" id="specOutdoor" style="color: var(--violet);">--</div>
+              </div>
+              <span class="thermal-delta-pill" id="specDelta">温差 --</span>
+              <div style="text-align: right;">
+                <div class="thermal-end-label">室内气温</div>
+                <div class="thermal-end-val" id="specIndoor" style="color: var(--cyan);">--</div>
+              </div>
+            </div>
+            <div class="thermal-bar"></div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Card B: Real-time Wattage Gauge & Energy -->
+      <article class="card card-gauge col-4">
+        <div class="card-eyebrow">
+          <span class="eyebrow-label">实时功耗与变频负荷</span>
+          <span id="acPowerZonePill" class="pill pill-violet">--</span>
+        </div>
+
+        <div class="gauge-stage">
+          <svg id="acPowerGaugeSvg" class="gauge-svg" viewBox="0 0 240 154" aria-label="空调实时功率表"></svg>
+        </div>
+
+        <div class="micro-stats-row">
+          <div>
+            <div class="micro-stat-label">24h 均功率</div>
+            <div class="micro-stat-val" id="acAvg24W">--</div>
+            <div class="micro-stat-sub" id="acPeak24W">峰值 --</div>
+          </div>
+          <div>
+            <div class="micro-stat-label">累计总电量</div>
+            <div class="micro-stat-val" id="acTotalKwh" style="color: var(--amber-bright);">--</div>
+            <div class="micro-stat-sub" id="acConsumed24">近24h --</div>
+          </div>
+          <div>
+            <div class="micro-stat-label">区间耗电速率</div>
+            <div class="micro-stat-val" id="acIntervalRate" style="color: var(--cyan);">--</div>
+            <div class="micro-stat-sub">按累计度差</div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Card C: Fan Speed, PMV Comfort & Health -->
+      <article class="card col-3">
+        <div class="card-eyebrow">
+          <span class="eyebrow-label">风控与体感指标</span>
+          <span id="acIpChip" class="pill pill-muted">--</span>
+        </div>
+
+        <div class="fan-meter-box">
+          <div class="fan-meter-head">
+            <span>内机风速档位</span>
+            <strong id="fanSpeedText" class="tabular" style="color: var(--cyan);">--</strong>
+          </div>
+          <div class="fan-bars" id="fanBars"></div>
+        </div>
+
+        <div class="pmv-box">
+          <div class="fan-meter-head" style="margin-bottom: 2px;">
+            <span>PMV 热舒适度</span>
+            <strong id="pmvValueText" class="tabular">--</strong>
+          </div>
+          <div class="pmv-track">
+            <div class="pmv-marker" id="pmvMarker" style="left: 50%;"></div>
+          </div>
+          <div class="pmv-scale-labels">
+            <span>-3 偏冷</span>
+            <span>0 舒适</span>
+            <span>+3 偏热</span>
+          </div>
+        </div>
+
+        <div class="health-chips" id="healthChips">
+          <div class="health-chip"><span>故障码</span><strong>--</strong></div>
+          <div class="health-chip"><span>滤网</span><strong>--</strong></div>
+          <div class="health-chip"><span>屏显</span><strong>--</strong></div>
+          <div class="health-chip"><span>提示音</span><strong>--</strong></div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ROW 2: Balanced Dual Charts (6 + 6) -->
+    <section class="bento-grid">
+      <article class="card col-6">
+        <div class="card-head">
+          <div>
+            <h2>实时功率变化曲线 (W)</h2>
+            <p class="card-desc">平滑曲线展示变频功率波动，虚线为 24 小时平均功率</p>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="acPowerChart"></canvas>
+          <div id="acPowerEmpty" class="chart-empty hidden">暂无空调功率采样数据</div>
+          <div id="acPowerTooltip" class="tooltip hidden"></div>
+        </div>
+      </article>
+
+      <article class="card col-6">
+        <div class="card-head">
+          <div>
+            <h2>室内 · 设定 · 室外三线温度 (°C)</h2>
+            <p class="card-desc">青色实线为室内温，琥珀虚线为设定温，紫色实线为室外温，阴影带表征内外温差</p>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="acTempChart"></canvas>
+          <div id="acTempEmpty" class="chart-empty hidden">暂无空调温度采样数据</div>
+          <div id="acTempTooltip" class="tooltip hidden"></div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ROW 3: Hardware Switchboard (7) + Connection Topology (5) -->
+    <section class="bento-grid">
+      <article class="card col-7">
+        <div class="card-head">
+          <div>
+            <h2>功能开关状态面板</h2>
+            <p class="card-desc" id="switchboardSummary">全部布尔功能实时指示灯（亮起表示当前已开启）</p>
+          </div>
+        </div>
+        <div class="switchboard-grid" id="switchboardGrid">
+          <div class="empty-inline">加载中…</div>
+        </div>
+      </article>
+
+      <article class="card col-5">
+        <div class="card-head">
+          <div>
+            <h2>设备与直连链路参数</h2>
+            <p class="card-desc">美的局域网 V3 协议与 SSH 容灾隧道元信息（密钥已脱敏）</p>
+          </div>
+        </div>
+        <div class="meta-kv-grid" id="deviceMetaGrid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+          <div class="meta-kv-card"><div class="micro-stat-label">设备名称</div><div class="meta-kv-val">--</div></div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ROW 4: Complete 58-Attribute Inspector -->
+    <section class="bento-grid">
+      <article class="card col-12">
+        <div class="card-head">
+          <div>
+            <h2>完整设备属性检查器（全量 58 项）</h2>
+            <p class="card-desc" id="attrSummaryDesc">包含数值参数、运行时长与底层硬件传感器字段</p>
+          </div>
+          <div class="metric-toggle" id="attrFilterToggle">
+            <button class="toggle-btn active" data-filter="nonnull">已上报有效值</button>
+            <button class="toggle-btn" data-filter="all">全部 58 项</button>
+            <button class="toggle-btn" data-filter="nullonly">仅未上报 (null)</button>
+          </div>
+        </div>
+
+        <div class="attr-grid" id="attrGroupsGrid">
+          <div class="empty-inline">加载中…</div>
+        </div>
+
+        <details style="margin-top: 14px;">
+          <summary style="cursor: pointer; color: var(--cyan); font-size: 12.5px; user-select: none;">展开完整原始 JSON 报文（latest_raw_attributes）</summary>
+          <pre id="rawJsonPre" class="raw-json-pre">{}</pre>
+        </details>
+      </article>
+    </section>
+
+    <!-- ROW 5: Recent AC Samples History Table -->
+    <section class="bento-grid">
+      <article class="card col-12">
+        <div class="card-head">
+          <div>
+            <h2>空调采样历史明细</h2>
+            <p class="card-desc" id="acTableMeta">展示最近 60 条空调采样记录</p>
+          </div>
+          <a href="/api/ac/export.csv" class="btn btn-ghost btn-sm">导出 CSV</a>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>状态</th>
+                <th>模式</th>
+                <th class="num">设定温</th>
+                <th class="num">室内温</th>
+                <th class="num">室外温</th>
+                <th class="num">实时功率</th>
+                <th class="num">累计电量</th>
+                <th class="num">风速 / 附加</th>
+                <th>来源 / IP</th>
+              </tr>
+            </thead>
+            <tbody id="acDetailTableBody">
+              <tr><td colspan="10" class="empty-cell">加载中…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <footer class="footer">
+      <span>Mek-Station · <code>~/services/power-meter</code> · 美的空调 V3 局域网详览</span>
+      <span id="lastRefreshText" class="tabular">数据更新于：--</span>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/energy/ac.js?v=5"></script>
+</body>
+</html>

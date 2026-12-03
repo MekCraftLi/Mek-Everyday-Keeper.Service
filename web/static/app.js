@@ -169,8 +169,9 @@ async function loadAll() {
     renderMetricChart('chart-tx', 'tx-stats', txRes.buckets || [], ' KB/s', 1 / 1024, '#f59e0b');
     renderSessionsList(state.sessions);
     renderJournalList(journalRes.entries || []);
-    if (typeof window.loadEnergy === 'function') {
-      window.loadEnergy().catch(() => {});
+    const eFrame = document.getElementById('energy-frame');
+    if (eFrame && eFrame.contentWindow) {
+      eFrame.contentWindow.location.reload();
     }
   } catch (err) {
     showError(err.message);
@@ -808,6 +809,22 @@ function initUI() {
   });
 
   setupTimelineInteraction();
+
+  const btnEHome = document.getElementById('btn-energy-home');
+  const btnEAc = document.getElementById('btn-energy-ac');
+  const eFrame = document.getElementById('energy-frame');
+  const ePop = document.getElementById('btn-energy-popout');
+  if (btnEHome && btnEAc && eFrame) {
+    const switchEnergyView = (path, isAc) => {
+      eFrame.src = path;
+      if (ePop) ePop.href = path;
+      btnEHome.className = isAc ? 'btn-ghost btn-sm' : 'btn-primary btn-sm';
+      btnEAc.className = isAc ? 'btn-primary btn-sm' : 'btn-ghost btn-sm';
+    };
+    btnEHome.onclick = () => switchEnergyView('/energy/', false);
+    btnEAc.onclick = () => switchEnergyView('/energy/ac', true);
+  }
+
   if (state.token) loadAll();
 }
 
