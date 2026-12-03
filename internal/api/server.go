@@ -65,6 +65,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/ingest/entities", s.handleIngestEntities)
 
 	// Query, journal, annotations, sessions, rules, assets & watch
+	s.mux.HandleFunc("GET /api/v1/query/overview", s.handleQueryOverview)
 	s.mux.HandleFunc("GET /api/v1/query/summary", s.handleQuerySummary)
 	s.mux.HandleFunc("GET /api/v1/query/timeline", s.handleQueryTimeline)
 	s.mux.HandleFunc("GET /api/v1/query/metrics", s.handleQueryMetrics)
@@ -78,6 +79,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/journal", s.handleCreateJournal)
 	s.mux.HandleFunc("GET /api/v1/journal", s.handleListJournal)
 	s.mux.HandleFunc("POST /api/v1/annotations", s.handleCreateAnnotation)
+	s.mux.HandleFunc("GET /api/v1/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/v1/sessions/start", s.handleSessionStart)
 	s.mux.HandleFunc("POST /api/v1/sessions/stop", s.handleSessionStop)
 	s.mux.HandleFunc("POST /api/v1/sessions/backfill", s.handleSessionBackfill)

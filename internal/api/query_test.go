@@ -200,4 +200,14 @@ func TestPhase2QueryJournalRulesSessionsAndAssets(t *testing.T) {
 	if r := doReq(http.MethodPost, "/api/v1/sessions/backfill", model.Session{Title: "Offline Sync Meeting", StartAt: base, EndAt: &endBackfill}); r.Code != http.StatusOK {
 		t.Fatalf("session backfill: %d %s", r.Code, r.Body.String())
 	}
+
+	// 9. Overview & Sessions list endpoints.
+	ovRec := doReq(http.MethodGet, "/api/v1/query/overview?from=1700000000000&to=1700001000000", nil)
+	if ovRec.Code != http.StatusOK || !bytes.Contains(ovRec.Body.Bytes(), []byte(`"active_ms":120000`)) {
+		t.Fatalf("overview failed: %d %s", ovRec.Code, ovRec.Body.String())
+	}
+	sessRec := doReq(http.MethodGet, "/api/v1/sessions?from=1700000000000&to=1700001000000", nil)
+	if sessRec.Code != http.StatusOK || !bytes.Contains(sessRec.Body.Bytes(), []byte("Offline Sync Meeting")) {
+		t.Fatalf("sessions list failed: %d %s", sessRec.Code, sessRec.Body.String())
+	}
 }

@@ -82,6 +82,44 @@ func parseDurationParamMs(raw string, defaultMs int64) int64 {
 	return defaultMs
 }
 
+func (s *Server) handleQueryOverview(w http.ResponseWriter, r *http.Request) {
+	fromMs, toMs, err := parseTimeRange(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_range", err.Error())
+		return
+	}
+	st, err := s.db.QueryOverview(r.Context(), fromMs, toMs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"from":     fromMs,
+		"to":       toMs,
+		"overview": st,
+	})
+}
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	fromMs, toMs, err := parseTimeRange(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_range", err.Error())
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := s.db.QuerySessionsRange(r.Context(), fromMs, toMs, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"from":     fromMs,
+		"to":       toMs,
+		"count":    len(items),
+		"sessions": items,
+	})
+}
+
 func (s *Server) handleQuerySummary(w http.ResponseWriter, r *http.Request) {
 	fromMs, toMs, err := parseTimeRange(r)
 	if err != nil {

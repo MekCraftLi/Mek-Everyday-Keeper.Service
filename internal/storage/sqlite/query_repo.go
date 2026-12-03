@@ -96,6 +96,14 @@ func (db *DB) QuerySummary(ctx context.Context, fromMs, toMs int64, groupBy stri
 			GROUP BY COALESCE(NULLIF(domain, ''), process_name)
 			ORDER BY SUM(duration_ms) DESC
 		`, fromMs, toMs)
+	case "document":
+		return db.queryWindowSummary(ctx, `
+			SELECT COALESCE(NULLIF(document, ''), NULLIF(domain, ''), process_name), SUM(duration_ms), COUNT(1)
+			FROM window_events
+			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0
+			GROUP BY COALESCE(NULLIF(document, ''), NULLIF(domain, ''), process_name)
+			ORDER BY SUM(duration_ms) DESC
+		`, fromMs, toMs)
 	case "hour":
 		return db.queryWindowSummary(ctx, `
 			SELECT strftime('%Y-%m-%dT%H:00Z', start_at / 1000, 'unixepoch') AS hr, SUM(duration_ms), COUNT(1)
@@ -115,8 +123,77 @@ func (db *DB) QuerySummary(ctx context.Context, fromMs, toMs int64, groupBy stri
 			ORDER BY 2 DESC
 		`, fromMs, toMs)
 	default:
-		return nil, fmt.Errorf("unsupported group_by %q (supported: process, domain, project, hour)", groupBy)
+		return nil, fmt.Errorf("unsupported group_by %q (supported: process, domain, document, project, hour)", groupBy)
 	}
+}
+
+type OverviewStats struct {
+	ActiveMs        int64   `json:"active_ms"`
+	IdleMs          int64   `json:"idle_ms"`
+	MeetingMs       int64   `json:"meeting_ms"`
+	AvgActivityPct  float64 `json:"avg_activity_pct"`
+	EventCount      int64   `json:"event_count"`
+	ScreenshotCount int64   `json:"screenshot_count"`
+	SessionCount    int64   `json:"session_count"`
+	JournalCount    int64   `json:"journal_count"`
+}
+
+func (db *DB) QueryOverview(ctx context.Context, fromMs, toMs int64) (OverviewStats, error) {
+	var st OverviewStats
+	err := db.readDB.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(CASE WHEN is_idle = 0 THEN duration_ms ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN is_idle = 1 THEN duration_ms ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN in_meeting = 1 THEN duration_ms ELSE 0 END), 0),
+			COALESCE(AVG(CASE WHEN activity_pct IS NOT NULL AND is_idle = 0 THEN activity_pct END), 0),
+			COUNT(1)
+		FROM window_events
+		WHERE end_at >= ? AND start_at <= ?
+	`, fromMs, toMs).Scan(&st.ActiveMs, &st.IdleMs, &st.MeetingMs, &st.AvgActivityPct, &st.EventCount)
+	if err != nil {
+		return OverviewStats{}, err
+	}
+
+	if err := db.readDB.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(1) FROM assets WHERE kind = 'screenshot' AND captured_at >= ? AND captured_at <= ?),
+			(SELECT COUNT(1) FROM sessions WHERE COALESCE(end_at, CAST(strftime('%s','now') AS INTEGER) * 1000) >= ? AND start_at <= ?),
+			(SELECT COUNT(1) FROM journal_entries WHERE occurred_at >= ? AND occurred_at <= ?)
+	`, fromMs, toMs, fromMs, toMs, fromMs, toMs).Scan(&st.ScreenshotCount, &st.SessionCount, &st.JournalCount); err != nil {
+		return OverviewStats{}, err
+	}
+	return st, nil
+}
+
+func (db *DB) QuerySessionsRange(ctx context.Context, fromMs, toMs int64, limit int) ([]model.Session, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := db.readDB.QueryContext(ctx, `
+		SELECT id, COALESCE(project, ''), title, COALESCE(tags, ''), start_at, end_at, COALESCE(note, ''), source
+		FROM sessions
+		WHERE COALESCE(end_at, CAST(strftime('%s','now') AS INTEGER) * 1000) >= ? AND start_at <= ?
+		ORDER BY start_at ASC
+		LIMIT ?
+	`, fromMs, toMs, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.Session, 0)
+	for rows.Next() {
+		var s model.Session
+		var tagsStr string
+		if err := rows.Scan(&s.ID, &s.Project, &s.Title, &tagsStr, &s.StartAt, &s.EndAt, &s.Note, &s.Source); err != nil {
+			return nil, err
+		}
+		if tagsStr != "" {
+			_ = json.Unmarshal([]byte(tagsStr), &s.Tags)
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }
 
 func (db *DB) queryWindowSummary(ctx context.Context, q string, fromMs, toMs int64) ([]SummaryBucket, error) {
@@ -171,7 +248,7 @@ func (db *DB) QueryMetricsBucketed(ctx context.Context, deviceID, metric string,
 }
 
 func (db *DB) QueryAssets(ctx context.Context, kind, tier string, fromMs, toMs int64, limit int, withAnnotations bool) ([]AssetWithAnnotations, error) {
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 || limit > 500 {
 		limit = 20
 	}
 	query := `

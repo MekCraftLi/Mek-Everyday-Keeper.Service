@@ -9,6 +9,8 @@ import (
 	_ "image/png"
 	"os"
 	"sync"
+
+	_ "golang.org/x/image/webp"
 )
 
 // ThumbCache provides a bounded in-memory LRU cache for on-demand resized JPEG thumbnails.
