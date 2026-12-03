@@ -69,7 +69,7 @@ func TestAuthMiddleware(t *testing.T) {
 	if webRec.Code != http.StatusOK || !bytes.Contains(webRec.Body.Bytes(), []byte("Everyday Keeper")) {
 		t.Fatalf("expected 200 Web UI HTML on /, got %d", webRec.Code)
 	}
-	for _, assetPath := range []string{"/styles.css", "/app.js"} {
+	for _, assetPath := range []string{"/styles.css", "/js/main.js", "/js/icons.js", "/vendor/echarts.min.js"} {
 		r := httptest.NewRequest(http.MethodGet, assetPath, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, r)
