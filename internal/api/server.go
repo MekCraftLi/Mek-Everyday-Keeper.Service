@@ -67,6 +67,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/ingest/entities", s.handleIngestEntities)
 
 	// Query, journal, annotations, sessions, rules, assets & watch
+	s.mux.HandleFunc("GET /api/v1/devices", s.handleListDevices)
 	s.mux.HandleFunc("GET /api/v1/query/overview", s.handleQueryOverview)
 	s.mux.HandleFunc("GET /api/v1/query/summary", s.handleQuerySummary)
 	s.mux.HandleFunc("GET /api/v1/query/timeline", s.handleQueryTimeline)

@@ -1,5 +1,7 @@
 const state = {
   token: localStorage.getItem('keeper_token') || '',
+  deviceId: '',
+  devices: [],
   blocks: [],
   sessions: [],
   assets: [],
@@ -124,27 +126,50 @@ async function loadAll() {
   state.viewStartMs = start;
   state.viewEndMs = end;
 
+  const devEl = document.getElementById('device-filter');
+  state.deviceId = devEl ? devEl.value : '';
+  const dq = state.deviceId ? `&device_id=${encodeURIComponent(state.deviceId)}` : '';
+  const selectedDev = state.devices.find(d => d.id === state.deviceId);
+  const isAndroid = selectedDev && selectedDev.os === 'android';
+  const m1Metric = isAndroid ? 'battery.level_pct' : 'cpu.usage_pct';
+  const m2Metric = isAndroid ? 'battery.temp_c' : 'mem.usage_pct';
+  const m2Unit = isAndroid ? '°C' : '%';
+  const m1Title = document.getElementById('metric1-title');
+  const m2Title = document.getElementById('metric2-title');
+  if (m1Title) m1Title.textContent = isAndroid ? '电池电量 (%)' : 'CPU 使用率 (%)';
+  if (m2Title) m2Title.textContent = isAndroid ? '电池温度 (°C)' : '内存使用率 (%)';
+
   try {
-    const [status, overview, tl, sumApps, sumDocs, sumHours, assetsRes, sessionsRes, journalRes, iconsRes, cpuRes, memRes, rxRes, txRes] =
+    const [status, devRes, overview, tl, sumApps, sumDocs, sumHours, assetsRes, sessionsRes, journalRes, iconsRes, cpuRes, memRes, rxRes, txRes] =
       await Promise.all([
         apiFetch('/api/v1/status'),
-        apiFetch(`/api/v1/query/overview?from=${start}&to=${end}`),
-        apiFetch(`/api/v1/query/timeline?from=${start}&to=${end}&merge_gap_sec=60&min_duration_sec=1`),
-        apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=process`),
-        apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=document`),
-        apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=hour`),
-        apiFetch(`/api/v1/query/assets?kind=screenshot&from=${start}&to=${end}&limit=300&with_annotations=true`),
+        apiFetch('/api/v1/devices'),
+        apiFetch(`/api/v1/query/overview?from=${start}&to=${end}${dq}`),
+        apiFetch(`/api/v1/query/timeline?from=${start}&to=${end}&merge_gap_sec=60&min_duration_sec=1${dq}`),
+        apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=process${dq}`),
+        apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=document${dq}`),
+        apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=hour${dq}`),
+        apiFetch(`/api/v1/query/assets?kind=screenshot&from=${start}&to=${end}&limit=300&with_annotations=true${dq}`),
         apiFetch(`/api/v1/sessions?from=${start}&to=${end}&limit=200`),
         apiFetch(`/api/v1/journal?from=${start}&to=${end}&limit=50`),
         apiFetch(`/api/v1/query/entities?kind=app_info&limit=200`),
-        apiFetch(`/api/v1/query/metrics?metric=cpu.usage_pct&from=${start}&to=${end}&step=60s`),
-        apiFetch(`/api/v1/query/metrics?metric=mem.usage_pct&from=${start}&to=${end}&step=60s`),
-        apiFetch(`/api/v1/query/metrics?metric=net.rx_bps&from=${start}&to=${end}&step=60s`),
-        apiFetch(`/api/v1/query/metrics?metric=net.tx_bps&from=${start}&to=${end}&step=60s`),
+        apiFetch(`/api/v1/query/metrics?metric=${m1Metric}&from=${start}&to=${end}&step=60s${dq}`),
+        apiFetch(`/api/v1/query/metrics?metric=${m2Metric}&from=${start}&to=${end}&step=60s${dq}`),
+        apiFetch(`/api/v1/query/metrics?metric=net.rx_bps&from=${start}&to=${end}&step=60s${dq}`),
+        apiFetch(`/api/v1/query/metrics?metric=net.tx_bps&from=${start}&to=${end}&step=60s${dq}`),
       ]);
+
+    state.devices = devRes.devices || [];
+    if (devEl) {
+      const prev = state.deviceId;
+      devEl.innerHTML = '<option value="">全部设备</option>' +
+        state.devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(d.os)})</option>`).join('');
+      devEl.value = prev;
+    }
 
     state.appIcons.clear();
     for (const ent of (iconsRes.entities || [])) {
+      if (state.deviceId && ent.device_id && ent.device_id !== state.deviceId) continue;
       const iconUrl = ent.data_json && ent.data_json.icon_data_url;
       if (iconUrl && ent.external_key) {
         state.appIcons.set(String(ent.external_key).toLowerCase(), iconUrl);
@@ -164,7 +189,7 @@ async function loadAll() {
     renderTimelineTable(state.blocks);
     renderScreenshotsGallery(state.assets);
     renderMetricChart('chart-cpu', 'cpu-stats', cpuRes.buckets || [], '%', 1, '#38bdf8');
-    renderMetricChart('chart-mem', 'mem-stats', memRes.buckets || [], '%', 1, '#a855f7');
+    renderMetricChart('chart-mem', 'mem-stats', memRes.buckets || [], m2Unit, 1, '#a855f7');
     renderMetricChart('chart-rx', 'rx-stats', rxRes.buckets || [], ' KB/s', 1 / 1024, '#22c55e');
     renderMetricChart('chart-tx', 'tx-stats', txRes.buckets || [], ' KB/s', 1 / 1024, '#f59e0b');
     renderSessionsList(state.sessions);
@@ -667,6 +692,8 @@ function initUI() {
   document.getElementById('btn-refresh').onclick = loadAll;
   document.getElementById('date-picker').onchange = loadAll;
   document.getElementById('range-mode').onchange = loadAll;
+  const devFilterEl = document.getElementById('device-filter');
+  if (devFilterEl) devFilterEl.onchange = loadAll;
   document.getElementById('btn-today').onclick = () => {
     const d = new Date();
     document.getElementById('date-picker').value =

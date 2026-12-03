@@ -82,13 +82,26 @@ func parseDurationParamMs(raw string, defaultMs int64) int64 {
 	return defaultMs
 }
 
+func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
+	devices, err := s.db.ListDevices(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"count":   len(devices),
+		"devices": devices,
+	})
+}
+
 func (s *Server) handleQueryOverview(w http.ResponseWriter, r *http.Request) {
 	fromMs, toMs, err := parseTimeRange(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_range", err.Error())
 		return
 	}
-	st, err := s.db.QueryOverview(r.Context(), fromMs, toMs)
+	deviceID := strings.TrimSpace(r.URL.Query().Get("device_id"))
+	st, err := s.db.QueryOverview(r.Context(), fromMs, toMs, deviceID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
@@ -130,8 +143,9 @@ func (s *Server) handleQuerySummary(w http.ResponseWriter, r *http.Request) {
 	if groupBy == "" {
 		groupBy = "process"
 	}
+	deviceID := strings.TrimSpace(r.URL.Query().Get("device_id"))
 
-	buckets, err := s.db.QuerySummary(r.Context(), fromMs, toMs, groupBy)
+	buckets, err := s.db.QuerySummary(r.Context(), fromMs, toMs, groupBy, deviceID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "query_failed", err.Error())
 		return
@@ -217,10 +231,11 @@ func (s *Server) handleQueryAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
 	tier := strings.TrimSpace(r.URL.Query().Get("tier"))
+	deviceID := strings.TrimSpace(r.URL.Query().Get("device_id"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	withAnn := r.URL.Query().Get("with_annotations") == "1" || strings.EqualFold(r.URL.Query().Get("with_annotations"), "true")
 
-	items, err := s.db.QueryAssets(r.Context(), kind, tier, fromMs, toMs, limit, withAnn)
+	items, err := s.db.QueryAssets(r.Context(), kind, tier, deviceID, fromMs, toMs, limit, withAnn)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return

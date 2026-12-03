@@ -78,42 +78,69 @@ func (db *DB) QueryWindowEventsRange(ctx context.Context, fromMs, toMs int64, de
 	return out, rows.Err()
 }
 
-func (db *DB) QuerySummary(ctx context.Context, fromMs, toMs int64, groupBy string) ([]SummaryBucket, error) {
+func (db *DB) ListDevices(ctx context.Context) ([]model.Device, error) {
+	rows, err := db.readDB.QueryContext(ctx, `
+		SELECT id, name, os, last_seen_at
+		FROM devices
+		ORDER BY last_seen_at DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.Device, 0)
+	for rows.Next() {
+		var d model.Device
+		if err := rows.Scan(&d.ID, &d.Name, &d.OS, &d.LastSeenAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) QuerySummary(ctx context.Context, fromMs, toMs int64, groupBy, deviceID string) ([]SummaryBucket, error) {
+	devClause := ""
+	devArgs := []any{fromMs, toMs}
+	if deviceID != "" {
+		devClause = " AND device_id = ?"
+		devArgs = append(devArgs, deviceID)
+	}
 	switch strings.ToLower(groupBy) {
 	case "", "process", "app":
-		return db.queryWindowSummary(ctx, `
+		return db.queryWindowSummaryArgs(ctx, `
 			SELECT process_name, SUM(duration_ms), COUNT(1)
 			FROM window_events
-			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0
+			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0`+devClause+`
 			GROUP BY process_name
 			ORDER BY SUM(duration_ms) DESC
-		`, fromMs, toMs)
+		`, devArgs...)
 	case "domain":
-		return db.queryWindowSummary(ctx, `
+		return db.queryWindowSummaryArgs(ctx, `
 			SELECT COALESCE(NULLIF(domain, ''), process_name), SUM(duration_ms), COUNT(1)
 			FROM window_events
-			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0
+			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0`+devClause+`
 			GROUP BY COALESCE(NULLIF(domain, ''), process_name)
 			ORDER BY SUM(duration_ms) DESC
-		`, fromMs, toMs)
+		`, devArgs...)
 	case "document":
-		return db.queryWindowSummary(ctx, `
+		return db.queryWindowSummaryArgs(ctx, `
 			SELECT COALESCE(NULLIF(document, ''), NULLIF(domain, ''), process_name), SUM(duration_ms), COUNT(1)
 			FROM window_events
-			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0
+			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0`+devClause+`
 			GROUP BY COALESCE(NULLIF(document, ''), NULLIF(domain, ''), process_name)
 			ORDER BY SUM(duration_ms) DESC
-		`, fromMs, toMs)
+		`, devArgs...)
 	case "hour":
-		return db.queryWindowSummary(ctx, `
+		return db.queryWindowSummaryArgs(ctx, `
 			SELECT strftime('%Y-%m-%dT%H:00Z', start_at / 1000, 'unixepoch') AS hr, SUM(duration_ms), COUNT(1)
 			FROM window_events
-			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0
+			WHERE end_at >= ? AND start_at <= ? AND is_idle = 0`+devClause+`
 			GROUP BY hr
 			ORDER BY hr ASC
-		`, fromMs, toMs)
+		`, devArgs...)
 	case "project":
-		return db.queryWindowSummary(ctx, `
+		return db.queryWindowSummaryArgs(ctx, `
 			SELECT COALESCE(NULLIF(project, ''), '(unassigned)'),
 			       SUM(COALESCE(end_at, CAST(strftime('%s','now') AS INTEGER) * 1000) - start_at),
 			       COUNT(1)
@@ -138,9 +165,9 @@ type OverviewStats struct {
 	JournalCount    int64   `json:"journal_count"`
 }
 
-func (db *DB) QueryOverview(ctx context.Context, fromMs, toMs int64) (OverviewStats, error) {
+func (db *DB) QueryOverview(ctx context.Context, fromMs, toMs int64, deviceID string) (OverviewStats, error) {
 	var st OverviewStats
-	err := db.readDB.QueryRowContext(ctx, `
+	evQ := `
 		SELECT
 			COALESCE(SUM(CASE WHEN is_idle = 0 THEN duration_ms ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN is_idle = 1 THEN duration_ms ELSE 0 END), 0),
@@ -149,17 +176,31 @@ func (db *DB) QueryOverview(ctx context.Context, fromMs, toMs int64) (OverviewSt
 			COUNT(1)
 		FROM window_events
 		WHERE end_at >= ? AND start_at <= ?
-	`, fromMs, toMs).Scan(&st.ActiveMs, &st.IdleMs, &st.MeetingMs, &st.AvgActivityPct, &st.EventCount)
+	`
+	evArgs := []any{fromMs, toMs}
+	if deviceID != "" {
+		evQ += ` AND device_id = ?`
+		evArgs = append(evArgs, deviceID)
+	}
+	err := db.readDB.QueryRowContext(ctx, evQ, evArgs...).Scan(&st.ActiveMs, &st.IdleMs, &st.MeetingMs, &st.AvgActivityPct, &st.EventCount)
 	if err != nil {
 		return OverviewStats{}, err
 	}
 
+	assetQ := `SELECT COUNT(1) FROM assets WHERE kind = 'screenshot' AND captured_at >= ? AND captured_at <= ?`
+	assetArgs := []any{fromMs, toMs}
+	if deviceID != "" {
+		assetQ += ` AND device_id = ?`
+		assetArgs = append(assetArgs, deviceID)
+	}
+	if err := db.readDB.QueryRowContext(ctx, assetQ, assetArgs...).Scan(&st.ScreenshotCount); err != nil {
+		return OverviewStats{}, err
+	}
 	if err := db.readDB.QueryRowContext(ctx, `
 		SELECT
-			(SELECT COUNT(1) FROM assets WHERE kind = 'screenshot' AND captured_at >= ? AND captured_at <= ?),
 			(SELECT COUNT(1) FROM sessions WHERE COALESCE(end_at, CAST(strftime('%s','now') AS INTEGER) * 1000) >= ? AND start_at <= ?),
 			(SELECT COUNT(1) FROM journal_entries WHERE occurred_at >= ? AND occurred_at <= ?)
-	`, fromMs, toMs, fromMs, toMs, fromMs, toMs).Scan(&st.ScreenshotCount, &st.SessionCount, &st.JournalCount); err != nil {
+	`, fromMs, toMs, fromMs, toMs).Scan(&st.SessionCount, &st.JournalCount); err != nil {
 		return OverviewStats{}, err
 	}
 	return st, nil
@@ -196,8 +237,8 @@ func (db *DB) QuerySessionsRange(ctx context.Context, fromMs, toMs int64, limit 
 	return out, rows.Err()
 }
 
-func (db *DB) queryWindowSummary(ctx context.Context, q string, fromMs, toMs int64) ([]SummaryBucket, error) {
-	rows, err := db.readDB.QueryContext(ctx, q, fromMs, toMs)
+func (db *DB) queryWindowSummaryArgs(ctx context.Context, q string, args ...any) ([]SummaryBucket, error) {
+	rows, err := db.readDB.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +288,7 @@ func (db *DB) QueryMetricsBucketed(ctx context.Context, deviceID, metric string,
 	return out, rows.Err()
 }
 
-func (db *DB) QueryAssets(ctx context.Context, kind, tier string, fromMs, toMs int64, limit int, withAnnotations bool) ([]AssetWithAnnotations, error) {
+func (db *DB) QueryAssets(ctx context.Context, kind, tier, deviceID string, fromMs, toMs int64, limit int, withAnnotations bool) ([]AssetWithAnnotations, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 20
 	}
@@ -267,6 +308,10 @@ func (db *DB) QueryAssets(ctx context.Context, kind, tier string, fromMs, toMs i
 	if tier != "" {
 		query += ` AND storage_tier = ?`
 		args = append(args, tier)
+	}
+	if deviceID != "" {
+		query += ` AND device_id = ?`
+		args = append(args, deviceID)
 	}
 	query += ` ORDER BY captured_at DESC LIMIT ?`
 	args = append(args, limit)

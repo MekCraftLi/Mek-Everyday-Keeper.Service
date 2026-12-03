@@ -60,6 +60,9 @@
             <option value="day" selected>单日视图</option>
             <option value="7d">近 7 天汇总</option>
           </select>
+          <select id="device-filter" title="筛选采集设备">
+            <option value="">全部设备</option>
+          </select>
         </div>
 
         <div class="auth-controls">
@@ -194,11 +197,11 @@
       <section class="tab-panel" id="tab-metrics">
         <div class="split-grid-2">
           <div class="card">
-            <div class="card-head"><h2>CPU 使用率 (%)</h2><span class="muted small" id="cpu-stats"></span></div>
+            <div class="card-head"><h2 id="metric1-title">CPU 使用率 (%)</h2><span class="muted small" id="cpu-stats"></span></div>
             <div id="chart-cpu" class="svg-chart"></div>
           </div>
           <div class="card">
-            <div class="card-head"><h2>内存使用率 (%)</h2><span class="muted small" id="mem-stats"></span></div>
+            <div class="card-head"><h2 id="metric2-title">内存使用率 (%)</h2><span class="muted small" id="mem-stats"></span></div>
             <div id="chart-mem" class="svg-chart"></div>
           </div>
           <div class="card">
