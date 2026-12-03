@@ -1,0 +1,251 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const defaultTailscaledSock = "/run/tailscale/tailscaled.sock"
+
+// TailscalePeerInfo describes whether the requesting client reaches this server directly or via DERP relay.
+type TailscalePeerInfo struct {
+	Detected  bool   `json:"detected"`
+	Mode      string `json:"mode"` // "direct", "relay", "local", or "unknown"
+	PeerName  string `json:"peer_name,omitempty"`
+	OS        string `json:"os,omitempty"`
+	CurAddr   string `json:"cur_addr,omitempty"`
+	Relay     string `json:"relay,omitempty"`
+	Online    bool   `json:"online,omitempty"`
+	RxBytes   int64  `json:"rx_bytes,omitempty"`
+	TxBytes   int64  `json:"tx_bytes,omitempty"`
+	ClientIP  string `json:"client_ip,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+type tailscalePeerNode struct {
+	HostName     string   `json:"HostName"`
+	DNSName      string   `json:"DNSName"`
+	OS           string   `json:"OS"`
+	TailscaleIPs []string `json:"TailscaleIPs"`
+	CurAddr      string   `json:"CurAddr"`
+	Relay        string   `json:"Relay"`
+	Online       bool     `json:"Online"`
+	RxBytes      int64    `json:"RxBytes"`
+	TxBytes      int64    `json:"TxBytes"`
+}
+
+type tailscaleStatusDoc struct {
+	TailscaleIPs []string                      `json:"TailscaleIPs"`
+	Self         *tailscalePeerNode            `json:"Self"`
+	Peer         map[string]*tailscalePeerNode `json:"Peer"`
+}
+
+func extractClientIP(r *http.Request) string {
+	host := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return host
+}
+
+func ipInList(ipStr string, list []string) bool {
+	target := net.ParseIP(strings.TrimSpace(ipStr))
+	for _, item := range list {
+		if cand := net.ParseIP(strings.TrimSpace(item)); cand != nil && target != nil {
+			if cand.Equal(target) {
+				return true
+			}
+		} else if strings.EqualFold(strings.TrimSpace(item), strings.TrimSpace(ipStr)) {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyTailscalePeer(doc *tailscaleStatusDoc, clientIP string) TailscalePeerInfo {
+	info := TailscalePeerInfo{
+		Mode:     "unknown",
+		ClientIP: clientIP,
+	}
+	if doc == nil {
+		return info
+	}
+
+	if ip := net.ParseIP(clientIP); (ip != nil && ip.IsLoopback()) ||
+		(doc.Self != nil && (ipInList(clientIP, doc.Self.TailscaleIPs) || ipInList(clientIP, doc.TailscaleIPs))) {
+		info.Detected = true
+		info.Mode = "local"
+		if doc.Self != nil {
+			info.PeerName = doc.Self.HostName
+			info.OS = doc.Self.OS
+			info.Online = true
+		}
+		return info
+	}
+
+	for _, peer := range doc.Peer {
+		if peer == nil || !ipInList(clientIP, peer.TailscaleIPs) {
+			continue
+		}
+		info.Detected = true
+		info.PeerName = peer.HostName
+		info.OS = peer.OS
+		info.CurAddr = strings.TrimSpace(peer.CurAddr)
+		info.Relay = strings.TrimSpace(peer.Relay)
+		info.Online = peer.Online
+		info.RxBytes = peer.RxBytes
+		info.TxBytes = peer.TxBytes
+		if info.CurAddr != "" {
+			info.Mode = "direct"
+		} else if info.Relay != "" {
+			info.Mode = "relay"
+		}
+		return info
+	}
+	return info
+}
+
+func queryTailscaleStatus(ctx context.Context, sockPath string) (*tailscaleStatusDoc, error) {
+	if sockPath == "" {
+		sockPath = defaultTailscaledSock
+	}
+	client := &http.Client{
+		Timeout: 800 * time.Millisecond,
+		Transport: &http.Transport{
+			DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(dialCtx, "unix", sockPath)
+			},
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://local-tailscaled.sock/localapi/v0/status", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, io.ErrUnexpectedEOF
+	}
+	var doc tailscaleStatusDoc
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&doc); err != nil {
+		return nil, err
+	}
+	return &doc, nil
+}
+
+func (s *Server) inspectTailscalePeer(ctx context.Context, clientIP string) TailscalePeerInfo {
+	sock := s.tailscaledSock
+	if sock == "" {
+		sock = defaultTailscaledSock
+	}
+	doc, err := queryTailscaleStatus(ctx, sock)
+	if err != nil {
+		return TailscalePeerInfo{
+			Mode:     "unknown",
+			ClientIP: clientIP,
+			Error:    err.Error(),
+		}
+	}
+	return classifyTailscalePeer(doc, clientIP)
+}
+
+var probePatternChunk = func() []byte {
+	buf := make([]byte, 32*1024)
+	var x uint32 = 0x12345678
+	for i := range buf {
+		x ^= x << 13
+		x ^= x >> 17
+		x ^= x << 5
+		buf[i] = byte(x)
+	}
+	return buf
+}()
+
+func setProbeHeaders(w http.ResponseWriter, ts TailscalePeerInfo) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Keeper-Client-IP", ts.ClientIP)
+	w.Header().Set("X-Keeper-Tailscale-Mode", ts.Mode)
+	if ts.CurAddr != "" {
+		w.Header().Set("X-Keeper-Tailscale-Addr", ts.CurAddr)
+	}
+	if ts.Relay != "" {
+		w.Header().Set("X-Keeper-Tailscale-Relay", ts.Relay)
+	}
+}
+
+func (s *Server) handleNetProbeGet(w http.ResponseWriter, r *http.Request) {
+	clientIP := extractClientIP(r)
+	ts := s.inspectTailscalePeer(r.Context(), clientIP)
+	setProbeHeaders(w, ts)
+
+	mode := r.URL.Query().Get("mode")
+	bytesParam, _ := strconv.Atoi(r.URL.Query().Get("bytes"))
+	if mode == "download" && bytesParam <= 0 {
+		bytesParam = 262144
+	}
+	if bytesParam > 0 {
+		if bytesParam > 2*1024*1024 {
+			bytesParam = 2 * 1024 * 1024
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(bytesParam))
+		w.WriteHeader(http.StatusOK)
+		rem := bytesParam
+		for rem > 0 {
+			n := len(probePatternChunk)
+			if rem < n {
+				n = rem
+			}
+			if _, err := w.Write(probePatternChunk[:n]); err != nil {
+				return
+			}
+			rem -= n
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":         "ok",
+		"server_time_ms": time.Now().UTC().UnixMilli(),
+		"client_ip":      clientIP,
+		"tailscale":      ts,
+	})
+}
+
+func (s *Server) handleNetProbePost(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	clientIP := extractClientIP(r)
+	n, err := io.Copy(io.Discard, io.LimitReader(r.Body, 4*1024*1024))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "read_failed", err.Error())
+		return
+	}
+	elapsedMs := time.Since(start).Milliseconds()
+	if elapsedMs <= 0 {
+		elapsedMs = 1
+	}
+	ts := s.inspectTailscalePeer(r.Context(), clientIP)
+	setProbeHeaders(w, ts)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":         "ok",
+		"received_bytes": n,
+		"server_recv_ms": elapsedMs,
+		"server_time_ms": time.Now().UTC().UnixMilli(),
+		"client_ip":      clientIP,
+		"tailscale":      ts,
+	})
+}

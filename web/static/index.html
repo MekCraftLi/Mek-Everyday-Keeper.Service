@@ -2,37 +2,37 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Mek Everyday Keeper · Dashboard</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Left Cattr-style Navigation Sidebar -->
+    <!-- Left Navigation Sidebar (Desktop) / Bottom Tab Bar (Mobile) -->
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-dot"></div>
+        <div class="brand-dot" id="brand-dot"></div>
         <div>
           <div class="brand-title">Everyday Keeper</div>
           <div class="brand-sub" id="srv-status-badge">未连接</div>
         </div>
       </div>
 
-      <nav class="nav-list">
+      <nav class="nav-list" aria-label="主导航">
         <button class="nav-item active" data-tab="day">
-          <span>📊</span> 总览与时间轴
+          <span class="nav-ico">📊</span><span class="nav-lbl">总览时间轴</span>
         </button>
         <button class="nav-item" data-tab="screenshots">
-          <span>🖼️</span> 截图画廊
+          <span class="nav-ico">🖼️</span><span class="nav-lbl">媒体画廊</span>
         </button>
         <button class="nav-item" data-tab="metrics">
-          <span>📈</span> 系统性能监控
+          <span class="nav-ico">📈</span><span class="nav-lbl">双端监控</span>
         </button>
         <button class="nav-item" data-tab="journal">
-          <span>📝</span> 日记与专注会话
+          <span class="nav-ico">📝</span><span class="nav-lbl">日记会话</span>
         </button>
         <button class="nav-item" data-tab="energy">
-          <span>⚡</span> 电表与空调
+          <span class="nav-ico">⚡</span><span class="nav-lbl">电表空调</span>
         </button>
       </nav>
 
@@ -52,16 +52,19 @@
     <div class="main-wrap">
       <header class="topbar">
         <div class="date-controls">
-          <button class="btn-ghost" id="btn-prev-day" title="前一天">◀</button>
-          <input id="date-picker" type="date" />
-          <button class="btn-ghost" id="btn-next-day" title="后一天">▶</button>
-          <button class="btn-ghost" id="btn-today">今天</button>
+          <span class="mobile-brand-pill" id="mobile-status-pill">Keeper · 未连接</span>
+          <div class="date-nav-group">
+            <button class="btn-ghost btn-sm-pad" id="btn-prev-day" title="前一天">◀</button>
+            <input id="date-picker" type="date" />
+            <button class="btn-ghost btn-sm-pad" id="btn-next-day" title="后一天">▶</button>
+            <button class="btn-ghost btn-sm-pad" id="btn-today">今天</button>
+          </div>
           <select id="range-mode" title="统计范围">
             <option value="day" selected>单日视图</option>
             <option value="7d">近 7 天汇总</option>
           </select>
           <select id="device-filter" title="筛选采集设备">
-            <option value="">全部设备</option>
+            <option value="">全部设备（双端）</option>
           </select>
         </div>
 
@@ -77,33 +80,38 @@
 
       <div id="error-banner" class="error-banner hidden"></div>
 
-      <!-- TAB 1: Day View (ManicTime Timeline + Cattr KPI & Breakdown) -->
+      <!-- TAB 1: Day View (Dual-Device Strip + KPI + ManicTime Timeline) -->
       <section class="tab-panel active" id="tab-day">
+        <!-- Interactive Dual-Device Status Strip -->
+        <div class="device-strip" id="device-strip">
+          <div class="muted small">加载设备列表…</div>
+        </div>
+
         <div class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-label">活跃工作时长</div>
+            <div class="kpi-label" id="kpi-label-1">活跃工作时长</div>
             <div class="kpi-value accent" id="kpi-active">--</div>
             <div class="kpi-sub" id="kpi-events-cnt">0 条活动段</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label">会议 / 媒体</div>
+            <div class="kpi-label" id="kpi-label-2">会议 / 媒体</div>
             <div class="kpi-value blue" id="kpi-meeting">--</div>
-            <div class="kpi-sub">音频会话防误判</div>
+            <div class="kpi-sub" id="kpi-sub-2">音频会话防误判</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label">离开 / 空闲</div>
+            <div class="kpi-label" id="kpi-label-3">离开 / 空闲</div>
             <div class="kpi-value muted-val" id="kpi-idle">--</div>
-            <div class="kpi-sub">锁屏或超阈值闲置</div>
+            <div class="kpi-sub" id="kpi-sub-3">锁屏或超阈值闲置</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label">平均活跃度</div>
+            <div class="kpi-label" id="kpi-label-4">平均活跃度</div>
             <div class="kpi-value green" id="kpi-activity">--</div>
-            <div class="kpi-sub">键鼠操作占比</div>
+            <div class="kpi-sub" id="kpi-sub-4">键鼠操作占比</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label">截屏捕获</div>
+            <div class="kpi-label" id="kpi-label-5">截屏 / 媒体</div>
             <div class="kpi-value" id="kpi-shots">--</div>
-            <div class="kpi-sub">原分辨率 CAS 去重</div>
+            <div class="kpi-sub" id="kpi-sub-5">原分辨率 CAS 去重</div>
           </div>
         </div>
 
@@ -111,8 +119,8 @@
         <div class="card timeline-card">
           <div class="card-head">
             <div>
-              <h2>多轨交互时间轴（ManicTime View）</h2>
-              <span class="muted small">悬停联动预览截屏 · 拖拽空白/轨道区间可一键补录会话标签</span>
+              <h2>双端多轨交互时间轴（ManicTime View）</h2>
+              <span class="muted small">划过/点击时间轴联动预览快照 · 拖拽空白或轨道可补录专注会话</span>
             </div>
             <div class="timeline-tools">
               <button class="btn-ghost btn-sm" id="btn-zoom-fit">聚焦活跃时段</button>
@@ -123,19 +131,23 @@
           <div class="timeline-workspace">
             <div class="tracks-area" id="tracks-area">
               <div class="time-axis" id="time-axis"></div>
-              <div class="track-row">
+              <div class="track-row" id="row-usage">
                 <div class="track-label">状态 Usage</div>
                 <div class="track-lane" id="lane-usage"></div>
               </div>
-              <div class="track-row">
-                <div class="track-label">应用 Apps</div>
-                <div class="track-lane" id="lane-apps"></div>
+              <div class="track-row" id="row-apps-desktop">
+                <div class="track-label">💻 桌面应用</div>
+                <div class="track-lane" id="lane-apps-desktop"></div>
               </div>
-              <div class="track-row">
+              <div class="track-row" id="row-apps-mobile">
+                <div class="track-label">📱 手机应用</div>
+                <div class="track-lane" id="lane-apps-mobile"></div>
+              </div>
+              <div class="track-row" id="row-docs">
                 <div class="track-label">文档 / 域名</div>
                 <div class="track-lane" id="lane-docs"></div>
               </div>
-              <div class="track-row">
+              <div class="track-row" id="row-sessions">
                 <div class="track-label">标签 Sessions</div>
                 <div class="track-lane" id="lane-sessions"></div>
               </div>
@@ -147,7 +159,7 @@
             <aside class="preview-panel">
               <div class="preview-title">时刻快照联动</div>
               <div class="preview-img-wrap" id="preview-img-wrap">
-                <span class="muted small">移动鼠标划过时间轴预览截图</span>
+                <span class="muted small">划过或点击时间轴预览截图</span>
               </div>
               <div class="preview-meta" id="preview-meta">
                 <div class="muted small">当前未选中时刻</div>
@@ -159,11 +171,16 @@
         <!-- Cattr-Style Charts: Top Apps, Top Documents/Domains, Hourly Distribution -->
         <div class="split-grid-3">
           <div class="card">
-            <div class="card-head"><h2>Top 应用排行</h2></div>
+            <div class="card-head">
+              <h2>Top 应用排行</h2>
+              <span class="muted small" id="apps-scope-label">全部设备</span>
+            </div>
             <div id="chart-apps" class="bar-list"></div>
           </div>
           <div class="card">
-            <div class="card-head"><h2>Top 文档 / 网站上下文</h2></div>
+            <div class="card-head">
+              <h2 id="docs-card-title">Top 文档 / 网站上下文</h2>
+            </div>
             <div id="chart-docs" class="bar-list"></div>
           </div>
           <div class="card">
@@ -182,35 +199,70 @@
         </div>
       </section>
 
-      <!-- TAB 2: Cattr Screenshots Gallery -->
+      <!-- TAB 2: Unified Screenshots & Mobile Media Gallery -->
       <section class="tab-panel" id="tab-screenshots">
         <div class="card">
           <div class="card-head">
-            <h2>截图画廊（Cattr Grid · 按需 360px 缩略图）</h2>
-            <span class="muted small" id="gallery-count">0 张</span>
+            <div>
+              <h2>双端媒体与截图画廊（CAS 原画 + 缩略图）</h2>
+              <span class="muted small" id="gallery-sub">同时适配桌面超宽拼屏与手机竖屏截屏/照片</span>
+            </div>
+            <div class="gallery-controls">
+              <select id="asset-kind-filter" title="媒体类型">
+                <option value="">全部类型</option>
+                <option value="screenshot">仅截屏 (screenshot)</option>
+                <option value="photo">仅照片 (photo)</option>
+              </select>
+              <select id="asset-scope" title="时间跨度">
+                <option value="range">跟随顶部日期</option>
+                <option value="30d">最近 30 天媒体</option>
+              </select>
+              <span class="muted small" id="gallery-count">0 张</span>
+            </div>
           </div>
           <div id="screenshots-grid" class="screenshots-grid"></div>
         </div>
       </section>
 
-      <!-- TAB 3: System Metrics -->
+      <!-- TAB 3: Dual-Device System & Battery Metrics -->
       <section class="tab-panel" id="tab-metrics">
-        <div class="split-grid-2">
-          <div class="card">
-            <div class="card-head"><h2 id="metric1-title">CPU 使用率 (%)</h2><span class="muted small" id="cpu-stats"></span></div>
-            <div id="chart-cpu" class="svg-chart"></div>
+        <div id="desktop-metrics-section" class="metrics-section">
+          <div class="section-caption">💻 桌面端系统性能（Windows · Mek-Host）</div>
+          <div class="split-grid-2">
+            <div class="card">
+              <div class="card-head"><h2>CPU 使用率 (%)</h2><span class="muted small" id="cpu-stats"></span></div>
+              <div id="chart-cpu" class="svg-chart"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>内存使用率 (%)</h2><span class="muted small" id="mem-stats"></span></div>
+              <div id="chart-mem" class="svg-chart"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>网络下行速率 (KB/s)</h2><span class="muted small" id="rx-stats"></span></div>
+              <div id="chart-rx" class="svg-chart"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>网络上行速率 (KB/s)</h2><span class="muted small" id="tx-stats"></span></div>
+              <div id="chart-tx" class="svg-chart"></div>
+            </div>
           </div>
-          <div class="card">
-            <div class="card-head"><h2 id="metric2-title">内存使用率 (%)</h2><span class="muted small" id="mem-stats"></span></div>
-            <div id="chart-mem" class="svg-chart"></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><h2>网络下行速率 (KB/s)</h2><span class="muted small" id="rx-stats"></span></div>
-            <div id="chart-rx" class="svg-chart"></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><h2>网络上行速率 (KB/s)</h2><span class="muted small" id="tx-stats"></span></div>
-            <div id="chart-tx" class="svg-chart"></div>
+        </div>
+
+        <div id="mobile-metrics-section" class="metrics-section">
+          <div class="section-caption">📱 手机端电量与状态（Android · RMX3700）</div>
+          <div class="split-grid-3">
+            <div class="card">
+              <div class="card-head"><h2>电池电量 (%)</h2><span class="muted small" id="bat-level-stats"></span></div>
+              <div id="chart-bat-level" class="svg-chart"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>电池温度 (°C)</h2><span class="muted small" id="bat-temp-stats"></span></div>
+              <div id="chart-bat-temp" class="svg-chart"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>充电状态 (1=充电 / 0=放电)</h2><span class="muted small" id="bat-chg-stats"></span></div>
+              <div id="chart-bat-chg" class="svg-chart"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -241,7 +293,7 @@
       <!-- TAB 5: Original Power-Meter & Midea AC Cockpit -->
       <section class="tab-panel" id="tab-energy" style="padding:14px 18px;">
         <div class="energy-frame-bar">
-          <div style="display:flex;gap:8px;align-items:center">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <button class="btn-primary btn-sm" id="btn-energy-home">⚡ 总览驾驶舱</button>
             <button class="btn-ghost btn-sm" id="btn-energy-ac">❄️ 美的空调详览</button>
           </div>
@@ -261,7 +313,7 @@
         <div class="modal-actions">
           <button class="btn-ghost btn-sm" id="lb-prev">◀ 上一张</button>
           <button class="btn-ghost btn-sm" id="lb-next">下一张 ▶</button>
-          <button class="btn-ghost btn-sm" id="lb-copy-uri">复制 keeper:// 引用</button>
+          <button class="btn-ghost btn-sm" id="lb-copy-uri">复制引用</button>
           <button class="btn-ghost btn-sm" id="lb-close">✕ 关闭</button>
         </div>
       </div>

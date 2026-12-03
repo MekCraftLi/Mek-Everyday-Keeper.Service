@@ -18,16 +18,17 @@ import (
 )
 
 type Server struct {
-	cfg        config.Config
-	db         *sqlite.DB
-	assetStore *assets.Store
-	archiver   *archive.Manager
-	energySvc  *energy.Service
-	thumbCache *assets.ThumbCache
-	ruleEngine *rules.Engine
-	bus        *events.Bus
-	startedAt  time.Time
-	mux        *http.ServeMux
+	cfg            config.Config
+	db             *sqlite.DB
+	assetStore     *assets.Store
+	archiver       *archive.Manager
+	energySvc      *energy.Service
+	thumbCache     *assets.ThumbCache
+	ruleEngine     *rules.Engine
+	bus            *events.Bus
+	tailscaledSock string
+	startedAt      time.Time
+	mux            *http.ServeMux
 }
 
 func NewServer(cfg config.Config, db *sqlite.DB, assetStore *assets.Store) *Server {
@@ -60,6 +61,8 @@ func (s *Server) SetRuleEngine(eng *rules.Engine) {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/status", s.handleStatus)
+	s.mux.HandleFunc("GET /api/v1/net/probe", s.handleNetProbeGet)
+	s.mux.HandleFunc("POST /api/v1/net/probe", s.handleNetProbePost)
 	s.mux.HandleFunc("POST /api/v1/ingest/events", s.handleIngestEvents)
 	s.mux.HandleFunc("POST /api/v1/ingest/metrics", s.handleIngestMetrics)
 	s.mux.HandleFunc("HEAD /api/v1/ingest/assets", s.handleHeadAsset)

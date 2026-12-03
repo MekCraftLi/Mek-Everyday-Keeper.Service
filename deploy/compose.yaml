@@ -9,6 +9,8 @@ services:
     userns_mode: "keep-id"
     user: "1000:1000"
     network_mode: "host"
+    security_opt:
+      - "label=disable"
     environment:
       KEEPER_LISTEN: "${KEEPER_LISTEN:-0.0.0.0:8780}"
       KEEPER_DATA_DIR: "/data"
@@ -17,4 +19,5 @@ services:
     volumes:
       # IMPORTANT: Always mount the entire /data directory (NOT a single .db file) for SQLite WAL safety!
       - "${KEEPER_HOST_DATA_DIR:-../data}:/data:Z"
+      - "/run/tailscale:/run/tailscale:ro"
     mem_limit: 512m

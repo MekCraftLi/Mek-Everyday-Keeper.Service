@@ -1,11 +1,14 @@
 const state = {
   token: localStorage.getItem('keeper_token') || '',
-  deviceId: '',
+  deviceId: localStorage.getItem('keeper_device_id') || '',
   devices: [],
+  deviceStats: new Map(),
   blocks: [],
   sessions: [],
   assets: [],
   appIcons: new Map(),
+  appLabels: new Map(),
+  appDevice: new Map(),
   imgUrlCache: new Map(),
   viewStartMs: 0,
   viewEndMs: 0,
@@ -58,14 +61,51 @@ function fmtShortClock(ms) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-function appIconHTML(processName) {
-  const url = state.appIcons.get(String(processName || '').toLowerCase());
+function fmtRelativeTime(ms) {
+  if (!ms) return '未上报';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return `${diffSec} 秒前`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  return new Date(ms).toLocaleDateString();
+}
+
+function deviceById(id) {
+  return state.devices.find(d => d.id === id) || null;
+}
+
+function deviceBadgeHTML(deviceId, compact = false) {
+  const dev = deviceById(deviceId);
+  const os = dev ? dev.os : (String(deviceId || '').startsWith('android') ? 'android' : 'windows');
+  const icon = os === 'android' ? '📱' : '💻';
+  const label = dev ? dev.name : (deviceId || '未知设备');
+  const cls = os === 'android' ? 'android' : 'win';
+  if (compact) {
+    return `<span class="dev-badge ${cls}" title="${esc(label)} (${esc(os)})">${icon}</span>`;
+  }
+  return `<span class="dev-badge ${cls}">${icon} ${esc(label)}</span>`;
+}
+
+function resolveAppDisplay(processName, deviceId, fallbackTitle) {
+  const p = String(processName || 'unknown');
+  const keySpecific = `${deviceId || ''}:${p.toLowerCase()}`;
+  const label =
+    state.appLabels.get(keySpecific) ||
+    state.appLabels.get(p.toLowerCase()) ||
+    (p.includes('.') && !p.endsWith('.exe') && fallbackTitle ? fallbackTitle : p);
+  return { label, raw: p };
+}
+
+function appIconHTML(processName, deviceId) {
+  const p = String(processName || '').toLowerCase();
+  const url = state.appIcons.get(`${deviceId || ''}:${p}`) || state.appIcons.get(p);
   if (!url) return `<span style="color:${colorFor(processName)}">●</span>`;
   return `<img class="app-icon" src="${url}" alt="" />`;
 }
 
 function showError(msg) {
   const el = document.getElementById('error-banner');
+  if (!el) return;
   if (!msg) {
     el.classList.add('hidden');
     el.textContent = '';
@@ -113,10 +153,18 @@ function getSelectedRange() {
   return { start, end };
 }
 
+function setSelectedDevice(devId) {
+  state.deviceId = devId || '';
+  localStorage.setItem('keeper_device_id', state.deviceId);
+  const devEl = document.getElementById('device-filter');
+  if (devEl) devEl.value = state.deviceId;
+  loadAll();
+}
+
 async function loadAll() {
   showError('');
   if (!document.getElementById('token-input').value.trim()) {
-    showError('请在右上角输入 Bearer Token 后点击刷新。');
+    showError('请在顶部输入 Bearer Token 后点击刷新。');
     return;
   }
 
@@ -127,96 +175,313 @@ async function loadAll() {
   state.viewEndMs = end;
 
   const devEl = document.getElementById('device-filter');
-  state.deviceId = devEl ? devEl.value : '';
+  if (devEl) {
+    state.deviceId = devEl.value;
+    localStorage.setItem('keeper_device_id', state.deviceId);
+  }
   const dq = state.deviceId ? `&device_id=${encodeURIComponent(state.deviceId)}` : '';
-  const selectedDev = state.devices.find(d => d.id === state.deviceId);
-  const isAndroid = selectedDev && selectedDev.os === 'android';
-  const m1Metric = isAndroid ? 'battery.level_pct' : 'cpu.usage_pct';
-  const m2Metric = isAndroid ? 'battery.temp_c' : 'mem.usage_pct';
-  const m2Unit = isAndroid ? '°C' : '%';
-  const m1Title = document.getElementById('metric1-title');
-  const m2Title = document.getElementById('metric2-title');
-  if (m1Title) m1Title.textContent = isAndroid ? '电池电量 (%)' : 'CPU 使用率 (%)';
-  if (m2Title) m2Title.textContent = isAndroid ? '电池温度 (°C)' : '内存使用率 (%)';
+
+  const assetKind = document.getElementById('asset-kind-filter')?.value || '';
+  const assetScope = document.getElementById('asset-scope')?.value || 'range';
+  const assetFrom = assetScope === '30d' ? Math.max(0, end - 30 * 86400 * 1000) : start;
+  const kindQ = assetKind ? `&kind=${encodeURIComponent(assetKind)}` : '';
 
   try {
-    const [status, devRes, overview, tl, sumApps, sumDocs, sumHours, assetsRes, sessionsRes, journalRes, iconsRes, cpuRes, memRes, rxRes, txRes] =
-      await Promise.all([
-        apiFetch('/api/v1/status'),
-        apiFetch('/api/v1/devices'),
-        apiFetch(`/api/v1/query/overview?from=${start}&to=${end}${dq}`),
-        apiFetch(`/api/v1/query/timeline?from=${start}&to=${end}&merge_gap_sec=60&min_duration_sec=1${dq}`),
-        apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=process${dq}`),
-        apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=document${dq}`),
-        apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=hour${dq}`),
-        apiFetch(`/api/v1/query/assets?kind=screenshot&from=${start}&to=${end}&limit=300&with_annotations=true${dq}`),
-        apiFetch(`/api/v1/sessions?from=${start}&to=${end}&limit=200`),
-        apiFetch(`/api/v1/journal?from=${start}&to=${end}&limit=50`),
-        apiFetch(`/api/v1/query/entities?kind=app_info&limit=200`),
-        apiFetch(`/api/v1/query/metrics?metric=${m1Metric}&from=${start}&to=${end}&step=60s${dq}`),
-        apiFetch(`/api/v1/query/metrics?metric=${m2Metric}&from=${start}&to=${end}&step=60s${dq}`),
-        apiFetch(`/api/v1/query/metrics?metric=net.rx_bps&from=${start}&to=${end}&step=60s${dq}`),
-        apiFetch(`/api/v1/query/metrics?metric=net.tx_bps&from=${start}&to=${end}&step=60s${dq}`),
-      ]);
-
+    // 1. Fetch devices first so dual-device layout & OS mode are accurate on first render
+    const [status, devRes] = await Promise.all([
+      apiFetch('/api/v1/status'),
+      apiFetch('/api/v1/devices'),
+    ]);
     state.devices = devRes.devices || [];
+
     if (devEl) {
       const prev = state.deviceId;
-      devEl.innerHTML = '<option value="">全部设备</option>' +
-        state.devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(d.os)})</option>`).join('');
-      devEl.value = prev;
+      devEl.innerHTML = '<option value="">全部设备（双端）</option>' +
+        state.devices.map(d => `<option value="${esc(d.id)}">${d.os === 'android' ? '📱' : '💻'} ${esc(d.name)} (${esc(d.os)})</option>`).join('');
+      devEl.value = state.devices.some(d => d.id === prev) ? prev : '';
+      state.deviceId = devEl.value;
     }
 
+    const effectiveDq = state.deviceId ? `&device_id=${encodeURIComponent(state.deviceId)}` : '';
+    const selectedDev = deviceById(state.deviceId);
+    const isAndroidOnly = Boolean(selectedDev && selectedDev.os === 'android');
+    const isDesktopOnly = Boolean(selectedDev && selectedDev.os !== 'android');
+
+    const desktopDev = state.devices.find(d => d.os === 'windows') || null;
+    const androidDev = state.devices.find(d => d.os === 'android') || null;
+    const desktopDq = desktopDev && !state.deviceId ? `&device_id=${encodeURIComponent(desktopDev.id)}` : effectiveDq;
+    const androidDq = androidDev && !state.deviceId ? `&device_id=${encodeURIComponent(androidDev.id)}` : effectiveDq;
+
+    const emptyMetric = Promise.resolve({ buckets: [] });
+
+    const [
+      overview,
+      tl,
+      sumApps,
+      sumDocs,
+      sumHours,
+      assetsRes,
+      sessionsRes,
+      journalRes,
+      iconsRes,
+      cpuRes,
+      memRes,
+      rxRes,
+      txRes,
+      batLvlRes,
+      batTempRes,
+      batChgRes,
+    ] = await Promise.all([
+      apiFetch(`/api/v1/query/overview?from=${start}&to=${end}${effectiveDq}`),
+      apiFetch(`/api/v1/query/timeline?from=${start}&to=${end}&merge_gap_sec=60&min_duration_sec=1${effectiveDq}`),
+      apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=process${effectiveDq}`),
+      apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=document${effectiveDq}`),
+      apiFetch(`/api/v1/query/summary?from=${start}&to=${end}&group_by=hour${effectiveDq}`),
+      apiFetch(`/api/v1/query/assets?from=${assetFrom}&to=${end}&limit=300&with_annotations=true${kindQ}${effectiveDq}`),
+      apiFetch(`/api/v1/sessions?from=${start}&to=${end}&limit=200`),
+      apiFetch(`/api/v1/journal?from=${start}&to=${end}&limit=50`),
+      apiFetch(`/api/v1/query/entities?kind=app_info&limit=300`),
+      isAndroidOnly ? emptyMetric : apiFetch(`/api/v1/query/metrics?metric=cpu.usage_pct&from=${start}&to=${end}&step=60s${desktopDq}`),
+      isAndroidOnly ? emptyMetric : apiFetch(`/api/v1/query/metrics?metric=mem.usage_pct&from=${start}&to=${end}&step=60s${desktopDq}`),
+      isAndroidOnly ? emptyMetric : apiFetch(`/api/v1/query/metrics?metric=net.rx_bps&from=${start}&to=${end}&step=60s${desktopDq}`),
+      isAndroidOnly ? emptyMetric : apiFetch(`/api/v1/query/metrics?metric=net.tx_bps&from=${start}&to=${end}&step=60s${desktopDq}`),
+      (!isDesktopOnly && androidDev) ? apiFetch(`/api/v1/query/metrics?metric=battery.level_pct&from=${start}&to=${end}&step=60s${androidDq}`) : emptyMetric,
+      (!isDesktopOnly && androidDev) ? apiFetch(`/api/v1/query/metrics?metric=battery.temp_c&from=${start}&to=${end}&step=60s${androidDq}`) : emptyMetric,
+      (!isDesktopOnly && androidDev) ? apiFetch(`/api/v1/query/metrics?metric=battery.charging&from=${start}&to=${end}&step=60s${androidDq}`) : emptyMetric,
+    ]);
+
+    // Fetch quick per-device overviews in parallel so device strip cards always stay rich
+    state.deviceStats.clear();
+    await Promise.all(
+      state.devices.map(async d => {
+        try {
+          const r = await apiFetch(`/api/v1/query/overview?from=${start}&to=${end}&device_id=${encodeURIComponent(d.id)}`);
+          state.deviceStats.set(d.id, r.overview || {});
+        } catch (_) {
+          // ignore per-device strip errors
+        }
+      })
+    );
+
+    // Build icon, label, and source-device maps
     state.appIcons.clear();
+    state.appLabels.clear();
+    state.appDevice.clear();
     for (const ent of (iconsRes.entities || [])) {
       if (state.deviceId && ent.device_id && ent.device_id !== state.deviceId) continue;
+      const key = String(ent.external_key || '').toLowerCase();
+      if (!key) continue;
+      const devPrefix = `${ent.device_id || ''}:${key}`;
       const iconUrl = ent.data_json && ent.data_json.icon_data_url;
-      if (iconUrl && ent.external_key) {
-        state.appIcons.set(String(ent.external_key).toLowerCase(), iconUrl);
+      const appLabel = ent.data_json && ent.data_json.app_label;
+      if (iconUrl) {
+        state.appIcons.set(devPrefix, iconUrl);
+        if (!state.appIcons.has(key)) state.appIcons.set(key, iconUrl);
+      }
+      if (appLabel) {
+        state.appLabels.set(devPrefix, appLabel);
+        if (!state.appLabels.has(key)) state.appLabels.set(key, appLabel);
+      }
+      if (ent.device_id && !state.appDevice.has(key)) {
+        state.appDevice.set(key, ent.device_id);
       }
     }
 
-    renderStatus(status);
-    renderKPIs(overview.overview || {});
     state.blocks = tl.blocks || [];
     state.sessions = sessionsRes.sessions || [];
     state.assets = (assetsRes.assets || []).slice().sort((a, b) => b.captured_at - a.captured_at);
 
+    // Enrich appLabels / appDevice from timeline blocks when entities omitted a process
+    for (const b of state.blocks) {
+      const k = String(b.process_name || '').toLowerCase();
+      if (k && b.device_id && !state.appDevice.has(k)) {
+        state.appDevice.set(k, b.device_id);
+      }
+      if (k && b.sample_title && k.includes('.') && !k.endsWith('.exe')) {
+        const dp = `${b.device_id || ''}:${k}`;
+        if (!state.appLabels.has(dp)) state.appLabels.set(dp, b.sample_title);
+        if (!state.appLabels.has(k)) state.appLabels.set(k, b.sample_title);
+      }
+    }
+
+    renderStatus(status);
+    renderDeviceStrip(overview.overview || {}, batLvlRes.buckets || [], batTempRes.buckets || [], batChgRes.buckets || [], cpuRes.buckets || []);
+    renderKPIs(overview.overview || {}, selectedDev, batLvlRes.buckets || [], batTempRes.buckets || [], batChgRes.buckets || [], sumApps.buckets || []);
+
+    const scopeLbl = document.getElementById('apps-scope-label');
+    if (scopeLbl) {
+      scopeLbl.textContent = selectedDev ? `${selectedDev.os === 'android' ? '📱' : '💻'} ${selectedDev.name}` : '全部设备汇总';
+    }
+
     zoomToActiveRange();
-    renderBars('chart-apps', sumApps.buckets || [], 10);
+    renderBars('chart-apps', sumApps.buckets || [], 12);
     renderBars('chart-docs', sumDocs.buckets || [], 10);
     renderHourlyChart(sumHours.buckets || []);
     renderTimelineTable(state.blocks);
     renderScreenshotsGallery(state.assets);
+
+    // Dual-Device Metrics Sections visibility
+    const secDesktop = document.getElementById('desktop-metrics-section');
+    const secMobile = document.getElementById('mobile-metrics-section');
+    if (secDesktop) secDesktop.classList.toggle('hidden', isAndroidOnly);
+    if (secMobile) secMobile.classList.toggle('hidden', isDesktopOnly || !androidDev);
+
     renderMetricChart('chart-cpu', 'cpu-stats', cpuRes.buckets || [], '%', 1, '#38bdf8');
-    renderMetricChart('chart-mem', 'mem-stats', memRes.buckets || [], m2Unit, 1, '#a855f7');
+    renderMetricChart('chart-mem', 'mem-stats', memRes.buckets || [], '%', 1, '#a855f7');
     renderMetricChart('chart-rx', 'rx-stats', rxRes.buckets || [], ' KB/s', 1 / 1024, '#22c55e');
     renderMetricChart('chart-tx', 'tx-stats', txRes.buckets || [], ' KB/s', 1 / 1024, '#f59e0b');
+    renderMetricChart('chart-bat-level', 'bat-level-stats', batLvlRes.buckets || [], '%', 1, '#22c55e');
+    renderMetricChart('chart-bat-temp', 'bat-temp-stats', batTempRes.buckets || [], '°C', 1, '#f97316');
+    renderMetricChart('chart-bat-chg', 'bat-chg-stats', batChgRes.buckets || [], '', 1, '#38bdf8');
+
     renderSessionsList(state.sessions);
     renderJournalList(journalRes.entries || []);
-    const eFrame = document.getElementById('energy-frame');
-    if (eFrame && eFrame.contentWindow) {
-      eFrame.contentWindow.location.reload();
-    }
   } catch (err) {
     showError(err.message);
   }
 }
 
 function renderStatus(st) {
-  document.getElementById('srv-status-badge').textContent = `在线 · v${st.version}`;
+  const srvBadge = document.getElementById('srv-status-badge');
+  const dot = document.getElementById('brand-dot');
+  const pill = document.getElementById('mobile-status-pill');
+  if (srvBadge) srvBadge.textContent = `在线 · v${st.version}`;
+  if (dot) dot.classList.add('online');
   const c = st.counts || {};
-  document.getElementById('db-mini-counts').textContent =
-    `事件 ${c.window_events || 0} · 截图 ${c.assets || 0} · 指标 ${c.metric_samples || 0}`;
+  if (pill) pill.textContent = `在线 · ${c.devices || state.devices.length} 台设备`;
+  const countsEl = document.getElementById('db-mini-counts');
+  if (countsEl) {
+    countsEl.textContent = `设备 ${c.devices || 0} · 事件 ${c.window_events || 0} · 媒体 ${c.assets || 0}`;
+  }
 }
 
-function renderKPIs(ov) {
-  document.getElementById('kpi-active').textContent = fmtDur(ov.active_ms || 0);
-  document.getElementById('kpi-events-cnt').textContent = `${ov.event_count || 0} 条原始活动`;
-  document.getElementById('kpi-meeting').textContent = fmtDur(ov.meeting_ms || 0);
-  document.getElementById('kpi-idle').textContent = fmtDur(ov.idle_ms || 0);
-  document.getElementById('kpi-activity').textContent = `${Math.round(ov.avg_activity_pct || 0)}%`;
-  document.getElementById('kpi-shots').textContent = `${ov.screenshot_count || 0} 张`;
+function renderDeviceStrip(totalOv, batLvl, batTemp, batChg, cpuBuckets) {
+  const el = document.getElementById('device-strip');
+  if (!el) return;
+
+  const totalActive = state.devices.reduce((acc, d) => acc + ((state.deviceStats.get(d.id)?.active_ms) || 0), 0) || (totalOv.active_ms || 0);
+  const allActive = state.deviceId === '';
+
+  const cards = [
+    `<button type="button" class="device-pill ${allActive ? 'active' : ''}" data-dev-id="">
+      <div class="device-pill-head">
+        <span>🌐 全部设备（双端汇总）</span>
+        <span class="dev-badge">${state.devices.length} 台</span>
+      </div>
+      <div class="device-pill-sub">
+        <span>总活跃 ${fmtDur(totalActive)}</span>
+        <span>${state.assets.length} 个媒体 · ${state.blocks.length} 段活动</span>
+      </div>
+    </button>`,
+  ];
+
+  const latestBat = batLvl.length ? Math.round(batLvl[batLvl.length - 1].avg) : null;
+  const latestTemp = batTemp.length ? batTemp[batTemp.length - 1].avg.toFixed(1) : null;
+  const latestChg = batChg.length ? batChg[batChg.length - 1].avg >= 0.5 : false;
+  const latestCpu = cpuBuckets.length ? cpuBuckets[cpuBuckets.length - 1].avg.toFixed(1) : null;
+
+  for (const d of state.devices) {
+    const ov = state.deviceStats.get(d.id) || {};
+    const isAndroid = d.os === 'android';
+    const isSelected = state.deviceId === d.id;
+    let extra = `${ov.event_count || 0} 条记录`;
+    if (isAndroid && latestBat !== null) {
+      extra = `电量 ${latestBat}%${latestTemp ? ' · ' + latestTemp + '°C' : ''}${latestChg ? ' ⚡充电' : ''}`;
+    } else if (!isAndroid && latestCpu !== null) {
+      extra = `CPU ${latestCpu}% · 截图 ${ov.screenshot_count || 0}`;
+    }
+
+    cards.push(`
+      <button type="button" class="device-pill ${isSelected ? 'active' : ''}" data-dev-id="${esc(d.id)}">
+        <div class="device-pill-head">
+          <span>${isAndroid ? '📱' : '💻'} ${esc(d.name)}</span>
+          <span class="dev-badge ${isAndroid ? 'android' : 'win'}">${esc(d.os)}</span>
+        </div>
+        <div class="device-pill-sub">
+          <span>活跃 ${fmtDur(ov.active_ms || 0)} · ${extra}</span>
+          <span>同步于 ${fmtRelativeTime(d.last_seen_at)}</span>
+        </div>
+      </button>
+    `);
+  }
+
+  el.innerHTML = cards.join('');
+  el.querySelectorAll('.device-pill').forEach(btn => {
+    btn.onclick = () => {
+      const target = btn.dataset.devId || '';
+      if (target && state.deviceId === target) {
+        setSelectedDevice('');
+      } else {
+        setSelectedDevice(target);
+      }
+    };
+  });
+}
+
+function renderKPIs(ov, selectedDev, batLvl, batTemp, batChg, appBuckets) {
+  const isAndroid = Boolean(selectedDev && selectedDev.os === 'android');
+  const setTxt = (id, v) => {
+    const e = document.getElementById(id);
+    if (e) e.textContent = v;
+  };
+
+  if (isAndroid) {
+    const latestBat = batLvl.length ? Math.round(batLvl[batLvl.length - 1].avg) : null;
+    const latestTemp = batTemp.length ? batTemp[batTemp.length - 1].avg.toFixed(1) : null;
+    const latestChg = batChg.length ? batChg[batChg.length - 1].avg >= 0.5 : false;
+
+    setTxt('kpi-label-1', '手机亮屏使用时长');
+    setTxt('kpi-active', fmtDur(ov.active_ms || 0));
+    setTxt('kpi-events-cnt', `${ov.event_count || 0} 条前台事件`);
+
+    setTxt('kpi-label-2', '当前电池电量');
+    setTxt('kpi-meeting', latestBat !== null ? `${latestBat}%` : '--');
+    setTxt('kpi-sub-2', latestTemp ? `${latestTemp}°C · ${latestChg ? '充电中' : '电池供电'}` : '暂无电量采样');
+
+    setTxt('kpi-label-3', '应用切换 / 应用数');
+    setTxt('kpi-idle', `${state.blocks.length} 次`);
+    setTxt('kpi-sub-3', `覆盖 ${appBuckets.length} 个手机应用`);
+
+    setTxt('kpi-label-4', '最近同步');
+    setTxt('kpi-activity', fmtRelativeTime(selectedDev.last_seen_at));
+    setTxt('kpi-sub-4', `设备 ID: ${selectedDev.id}`);
+
+    setTxt('kpi-label-5', '当前列表媒体');
+    setTxt('kpi-shots', `${state.assets.length} 张`);
+    setTxt('kpi-sub-5', '可切换「近 30 天媒体」查看历史');
+    return;
+  }
+
+  // Desktop or Dual-Device Aggregated KPIs
+  const winDevs = state.devices.filter(d => d.os !== 'android');
+  const mobDevs = state.devices.filter(d => d.os === 'android');
+  const winMs = winDevs.reduce((acc, d) => acc + (state.deviceStats.get(d.id)?.active_ms || 0), 0);
+  const mobMs = mobDevs.reduce((acc, d) => acc + (state.deviceStats.get(d.id)?.active_ms || 0), 0);
+
+  setTxt('kpi-label-1', selectedDev ? '活跃工作时长' : '双端累计活跃时长');
+  setTxt('kpi-active', fmtDur(ov.active_ms || 0));
+  setTxt(
+    'kpi-events-cnt',
+    !selectedDev && (winMs || mobMs)
+      ? `💻 ${fmtDur(winMs)} · 📱 ${fmtDur(mobMs)}`
+      : `${ov.event_count || 0} 条活动记录`,
+  );
+
+  setTxt('kpi-label-2', '会议 / 媒体');
+  setTxt('kpi-meeting', fmtDur(ov.meeting_ms || 0));
+  setTxt('kpi-sub-2', '音频会话防误判');
+
+  setTxt('kpi-label-3', '离开 / 空闲');
+  setTxt('kpi-idle', fmtDur(ov.idle_ms || 0));
+  setTxt('kpi-sub-3', '锁屏或超阈值闲置');
+
+  setTxt('kpi-label-4', '平均活跃度');
+  setTxt('kpi-activity', `${Math.round(ov.avg_activity_pct || 0)}%`);
+  setTxt('kpi-sub-4', '桌面键鼠操作占比');
+
+  setTxt('kpi-label-5', '媒体 / 截屏捕获');
+  setTxt('kpi-shots', `${ov.screenshot_count || state.assets.length || 0} 张`);
+  setTxt('kpi-sub-5', '原分辨率 CAS 去重');
 }
 
 function zoomToActiveRange() {
@@ -231,14 +496,27 @@ function zoomToActiveRange() {
       if (b.end_at > maxT) maxT = b.end_at;
     }
     for (const a of state.assets) {
-      if (a.captured_at < minT) minT = a.captured_at;
-      if (a.captured_at > maxT) maxT = a.captured_at;
+      if (a.captured_at >= state.fullStartMs && a.captured_at <= state.fullEndMs) {
+        if (a.captured_at < minT) minT = a.captured_at;
+        if (a.captured_at > maxT) maxT = a.captured_at;
+      }
     }
-    const pad = Math.max(15 * 60 * 1000, Math.round((maxT - minT) * 0.06));
-    state.viewStartMs = Math.max(state.fullStartMs, minT - pad);
-    state.viewEndMs = Math.min(state.fullEndMs, maxT + pad);
+    if (!Number.isFinite(minT) || !Number.isFinite(maxT)) {
+      state.viewStartMs = state.fullStartMs;
+      state.viewEndMs = state.fullEndMs;
+    } else {
+      const pad = Math.max(15 * 60 * 1000, Math.round((maxT - minT) * 0.06));
+      state.viewStartMs = Math.max(state.fullStartMs, minT - pad);
+      state.viewEndMs = Math.min(state.fullEndMs, maxT + pad);
+    }
   }
   renderMultiTrackTimeline();
+}
+
+function isMobileBlock(b) {
+  const dev = deviceById(b.device_id);
+  if (dev) return dev.os === 'android';
+  return String(b.device_id || '').startsWith('android') || (b.auto_tags || []).includes('mobile');
 }
 
 function renderMultiTrackTimeline() {
@@ -246,33 +524,43 @@ function renderMultiTrackTimeline() {
   const vEnd = Math.max(vStart + 60_000, state.viewEndMs);
   const span = vEnd - vStart;
 
-  // Time axis ticks (8 divisions)
   const axisEl = document.getElementById('time-axis');
   axisEl.innerHTML = '';
-  for (let i = 0; i <= 8; i++) {
-    const t = vStart + (span * i) / 8;
+  for (let i = 0; i <= 6; i++) {
+    const t = vStart + (span * i) / 6;
     const tick = document.createElement('div');
     tick.className = 'axis-tick';
-    tick.style.left = `${(i / 8) * 100}%`;
+    tick.style.left = `${(i / 6) * 100}%`;
     tick.textContent = fmtShortClock(t);
     axisEl.appendChild(tick);
   }
 
   const laneUsage = document.getElementById('lane-usage');
-  const laneApps = document.getElementById('lane-apps');
+  const laneDesktop = document.getElementById('lane-apps-desktop');
+  const laneMobile = document.getElementById('lane-apps-mobile');
   const laneDocs = document.getElementById('lane-docs');
   const laneSessions = document.getElementById('lane-sessions');
   laneUsage.innerHTML = '';
-  laneApps.innerHTML = '';
+  laneDesktop.innerHTML = '';
+  laneMobile.innerHTML = '';
   laneDocs.innerHTML = '';
   laneSessions.innerHTML = '';
+
+  const selectedDev = deviceById(state.deviceId);
+  const hasDesktopBlocks = state.blocks.some(b => !isMobileBlock(b));
+  const hasMobileBlocks = state.blocks.some(b => isMobileBlock(b));
+  const showDesktopRow = !selectedDev ? (hasDesktopBlocks || !hasMobileBlocks) : selectedDev.os !== 'android';
+  const showMobileRow = !selectedDev ? (hasMobileBlocks || state.devices.some(d => d.os === 'android')) : selectedDev.os === 'android';
+
+  document.getElementById('row-apps-desktop')?.classList.toggle('hidden', !showDesktopRow);
+  document.getElementById('row-apps-mobile')?.classList.toggle('hidden', !showMobileRow);
 
   const place = (lane, sMs, eMs, bg, label, tooltip) => {
     const cs = Math.max(vStart, sMs);
     const ce = Math.min(vEnd, eMs);
     if (ce <= cs) return;
     const leftPct = ((cs - vStart) / span) * 100;
-    const widthPct = Math.max(0.25, ((ce - cs) / span) * 100);
+    const widthPct = Math.max(0.3, ((ce - cs) / span) * 100);
     const el = document.createElement('div');
     el.className = 'tl-block';
     el.style.left = `${leftPct}%`;
@@ -285,22 +573,22 @@ function renderMultiTrackTimeline() {
 
   for (const b of state.blocks) {
     const timeTip = `${fmtClock(b.start_at)} - ${fmtClock(b.end_at)} (${fmtDur(b.duration_ms)})`;
-    // Track 1: Usage
     const usageColor = b.in_meeting ? '#3b82f6' : b.is_idle ? '#475569' : '#22c55e';
     const usageLbl = b.in_meeting ? 'Meeting' : b.is_idle ? 'Away' : 'Active';
     place(laneUsage, b.start_at, b.end_at, usageColor, usageLbl, `${usageLbl} · ${timeTip}`);
 
     if (!b.is_idle) {
-      // Track 2: Apps
+      const appDisp = resolveAppDisplay(b.process_name, b.device_id, b.sample_title);
+      const targetLane = isMobileBlock(b) ? laneMobile : laneDesktop;
       place(
-        laneApps,
+        targetLane,
         b.start_at,
         b.end_at,
         colorFor(b.process_name),
-        b.process_name,
-        `${b.process_name}\n${b.sample_title || ''}\n${timeTip}`,
+        appDisp.label,
+        `${appDisp.label} (${appDisp.raw})\n${b.sample_title || ''}\n${timeTip}`,
       );
-      // Track 3: Documents / Domains
+
       const docLbl = b.document || b.domain || '';
       if (docLbl) {
         place(
@@ -350,17 +638,25 @@ function setupTimelineInteraction() {
   const area = document.getElementById('tracks-area');
   const cursorEl = document.getElementById('scrub-cursor');
   const dragEl = document.getElementById('drag-selection');
-  const laneOffset = 106; // 96px label + padding
+
+  const getLaneOffset = () => {
+    const lbl = area.querySelector('.track-row:not(.hidden) .track-label');
+    return (lbl ? lbl.getBoundingClientRect().width : 96) + 10;
+  };
 
   const ratioFromClientX = clientX => {
     const rect = area.getBoundingClientRect();
+    const laneOffset = getLaneOffset();
     const laneWidth = Math.max(1, rect.width - laneOffset - 10);
-    return Math.min(1, Math.max(0, (clientX - rect.left - laneOffset) / laneWidth));
+    return {
+      ratio: Math.min(1, Math.max(0, (clientX - rect.left - laneOffset) / laneWidth)),
+      laneOffset,
+      laneWidth,
+    };
   };
 
-  area.addEventListener('mousemove', async e => {
-    const ratio = ratioFromClientX(e.clientX);
-    const laneWidth = Math.max(1, area.getBoundingClientRect().width - laneOffset - 10);
+  const updateAtClientX = async clientX => {
+    const { ratio, laneOffset, laneWidth } = ratioFromClientX(clientX);
     const xPx = laneOffset + ratio * laneWidth;
     cursorEl.style.left = `${xPx}px`;
     cursorEl.classList.remove('hidden');
@@ -378,11 +674,19 @@ function setupTimelineInteraction() {
     const asset = findNearestAsset(ts);
 
     const metaEl = document.getElementById('preview-meta');
-    metaEl.innerHTML = `
-      <div><strong>时刻：</strong>${fmtClock(ts)}</div>
-      <div><strong>应用：</strong><span class="app-cell">${blk ? appIconHTML(blk.process_name) + ' ' + esc(blk.process_name) : '<span class="muted">无记录</span>'}</span></div>
-      <div><strong>上下文：</strong>${blk ? esc(blk.document || blk.domain || blk.sample_title || '-') : '-'}</div>
-    `;
+    if (blk) {
+      const disp = resolveAppDisplay(blk.process_name, blk.device_id, blk.sample_title);
+      metaEl.innerHTML = `
+        <div><strong>时刻：</strong>${fmtClock(ts)} ${deviceBadgeHTML(blk.device_id, false)}</div>
+        <div><strong>应用：</strong><span class="app-cell">${appIconHTML(blk.process_name, blk.device_id)} ${esc(disp.label)}</span></div>
+        <div><strong>上下文：</strong>${esc(blk.document || blk.domain || blk.sample_title || disp.raw)}</div>
+      `;
+    } else {
+      metaEl.innerHTML = `
+        <div><strong>时刻：</strong>${fmtClock(ts)}</div>
+        <div class="muted">该时刻暂无前台窗口记录</div>
+      `;
+    }
 
     if (asset) {
       const wrap = document.getElementById('preview-img-wrap');
@@ -399,20 +703,24 @@ function setupTimelineInteraction() {
         }
       }
     }
+  };
+
+  area.addEventListener('pointermove', e => updateAtClientX(e.clientX));
+  area.addEventListener('mouseleave', () => cursorEl.classList.add('hidden'));
+
+  area.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const { ratio } = ratioFromClientX(e.clientX);
+    if (e.pointerType === 'touch') {
+      updateAtClientX(e.clientX);
+      return;
+    }
+    state.dragStartRatio = ratio;
   });
 
-  area.addEventListener('mouseleave', () => {
-    cursorEl.classList.add('hidden');
-  });
-
-  area.addEventListener('mousedown', e => {
-    if (e.button !== 0) return;
-    state.dragStartRatio = ratioFromClientX(e.clientX);
-  });
-
-  window.addEventListener('mouseup', e => {
+  window.addEventListener('pointerup', e => {
     if (state.dragStartRatio === null) return;
-    const endRatio = ratioFromClientX(e.clientX);
+    const { ratio: endRatio } = ratioFromClientX(e.clientX);
     const r0 = Math.min(state.dragStartRatio, endRatio);
     const r1 = Math.max(state.dragStartRatio, endRatio);
     state.dragStartRatio = null;
@@ -429,6 +737,7 @@ function setupTimelineInteraction() {
 
 function renderBars(elId, buckets, maxItems) {
   const el = document.getElementById(elId);
+  if (!el) return;
   if (!buckets.length) {
     el.innerHTML = '<div class="muted small">暂无统计数据</div>';
     return;
@@ -442,10 +751,24 @@ function renderBars(elId, buckets, maxItems) {
       const pct = ((b.duration_ms / total) * 100).toFixed(1);
       const wPct = Math.max(2, (b.duration_ms / maxVal) * 100);
       const col = colorFor(b.key);
+      if (elId === 'chart-apps') {
+        const devId = state.deviceId || state.appDevice.get(String(b.key).toLowerCase()) || '';
+        const disp = resolveAppDisplay(b.key, devId, '');
+        const badge = !state.deviceId && devId ? deviceBadgeHTML(devId, true) : '';
+        return `
+          <div>
+            <div class="bar-item-head">
+              <span class="bar-item-name" title="${esc(disp.raw)}">${badge}${appIconHTML(b.key, devId)}<span>${esc(disp.label)}</span></span>
+              <span class="muted">${fmtDur(b.duration_ms)} (${pct}%)</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${wPct}%;background:${col}"></div></div>
+          </div>
+        `;
+      }
       return `
         <div>
           <div class="bar-item-head">
-            <span class="bar-item-name" title="${esc(b.key)}">${elId === 'chart-apps' ? appIconHTML(b.key) : ''}${esc(b.key)}</span>
+            <span class="bar-item-name" title="${esc(b.key)}">${esc(b.key)}</span>
             <span class="muted">${fmtDur(b.duration_ms)} (${pct}%)</span>
           </div>
           <div class="bar-track"><div class="bar-fill" style="width:${wPct}%;background:${col}"></div></div>
@@ -494,11 +817,13 @@ function renderTimelineTable(blocks) {
     .slice(0, 150)
     .map(b => {
       const tags = (b.auto_tags || []).map(t => `<span class="tag-pill">${esc(t)}</span>`).join('');
-      const ctx = b.document || b.domain || b.sample_title || '-';
+      const disp = resolveAppDisplay(b.process_name, b.device_id, b.sample_title);
+      const ctx = b.document || b.domain || (b.sample_title && b.sample_title !== disp.label ? b.sample_title : disp.raw);
       return `
         <tr>
           <td>${fmtClock(b.start_at)} - ${fmtClock(b.end_at)}</td>
-          <td><span class="app-cell">${appIconHTML(b.process_name)} ${esc(b.process_name)}</span></td>
+          <td>${deviceBadgeHTML(b.device_id, false)}</td>
+          <td><span class="app-cell" title="${esc(disp.raw)}">${appIconHTML(b.process_name, b.device_id)} ${esc(disp.label)}</span></td>
           <td>${esc(ctx)}</td>
           <td>${fmtDur(b.duration_ms)}</td>
           <td>${tags || '-'}</td>
@@ -509,7 +834,7 @@ function renderTimelineTable(blocks) {
 
   el.innerHTML = `
     <table>
-      <thead><tr><th>时间段</th><th>应用</th><th>文档 / 域名 / 标题</th><th>时长</th><th>自动标签</th></tr></thead>
+      <thead><tr><th>时间段</th><th>设备</th><th>应用</th><th>上下文 / 包名</th><th>时长</th><th>自动标签</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
   `;
@@ -520,35 +845,38 @@ function renderScreenshotsGallery(assets) {
   const grid = document.getElementById('screenshots-grid');
   grid.innerHTML = '';
   if (!assets.length) {
-    grid.innerHTML = '<div class="muted small">该时间段暂无截图</div>';
+    grid.innerHTML = '<div class="muted small">当前范围暂无媒体，可尝试将右上方「时间跨度」切换为「最近 30 天媒体」</div>';
     return;
   }
 
-  const ordered = assets;
-  for (const a of ordered) {
+  for (const a of assets) {
     const card = document.createElement('div');
     card.className = 'shot-card';
 
+    const box = document.createElement('div');
+    box.className = 'shot-thumb-box';
     const img = document.createElement('img');
     img.className = 'shot-thumb';
     img.alt = a.id;
     img.onclick = () => openLightboxById(a.id);
     fetchImageURL(a.id, true).then(u => { if (u) img.src = u; });
+    box.appendChild(img);
 
     const info = document.createElement('div');
     info.className = 'shot-info';
     const annCnt = (a.annotations || []).length;
+    const dtStr = new Date(a.captured_at).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
     info.innerHTML = `
       <div class="shot-row">
-        <strong>${fmtClock(a.captured_at)}</strong>
-        <span class="muted">${a.width || '?'}×${a.height || '?'}</span>
+        <strong>${esc(dtStr)}</strong>
+        ${deviceBadgeHTML(a.device_id, false)}
       </div>
       <div class="shot-row muted">
-        <span>${esc(a.storage_tier)} · ${(a.size_bytes / 1024).toFixed(0)} KB</span>
-        <span>${annCnt > 0 ? '🏷 ' + annCnt : ''}</span>
+        <span>${esc(a.kind)} · ${a.width || '?'}×${a.height || '?'}</span>
+        <span>${(a.size_bytes / 1024).toFixed(0)} KB ${annCnt > 0 ? '· 🏷' + annCnt : ''}</span>
       </div>
     `;
-    card.appendChild(img);
+    card.appendChild(box);
     card.appendChild(info);
     grid.appendChild(card);
   }
@@ -557,6 +885,7 @@ function renderScreenshotsGallery(assets) {
 function renderMetricChart(elId, statsId, buckets, unit, scale, strokeColor) {
   const el = document.getElementById(elId);
   const statsEl = document.getElementById(statsId);
+  if (!el || !statsEl) return;
   if (!buckets.length) {
     statsEl.textContent = '暂无数据';
     el.innerHTML = '<div class="muted small">暂无采样</div>';
@@ -567,7 +896,8 @@ function renderMetricChart(elId, statsId, buckets, unit, scale, strokeColor) {
   const minV = Math.min(...vals);
   const maxV = Math.max(...vals, 1e-6);
   const avgV = vals.reduce((a, b) => a + b, 0) / vals.length;
-  statsEl.textContent = `min ${minV.toFixed(1)}${unit} · avg ${avgV.toFixed(1)}${unit} · max ${maxV.toFixed(1)}${unit}`;
+  const lastV = vals[vals.length - 1];
+  statsEl.textContent = `当前 ${lastV.toFixed(1)}${unit} · avg ${avgV.toFixed(1)}${unit} · max ${maxV.toFixed(1)}${unit}`;
 
   const W = 500;
   const H = 160;
@@ -590,6 +920,7 @@ function renderMetricChart(elId, statsId, buckets, unit, scale, strokeColor) {
 
 function renderSessionsList(sessions) {
   const el = document.getElementById('sessions-list');
+  if (!el) return;
   if (!sessions.length) {
     el.innerHTML = '<div class="muted small">暂无专注或补录会话（可在时间轴拖拽区间快速补录）</div>';
     return;
@@ -614,6 +945,7 @@ function renderSessionsList(sessions) {
 
 function renderJournalList(entries) {
   const el = document.getElementById('journal-list');
+  if (!el) return;
   if (!entries.length) {
     el.innerHTML = '<div class="muted small">暂无日记记录</div>';
     return;
@@ -647,8 +979,9 @@ async function renderLightbox() {
   const nextBtn = document.getElementById('lb-next');
   if (prevBtn) prevBtn.disabled = state.lbIndex <= 0;
   if (nextBtn) nextBtn.disabled = state.lbIndex >= state.assets.length - 1;
-  document.getElementById('lb-title').textContent = `截图 ${state.lbIndex + 1} / ${state.assets.length} · ${fmtClock(a.captured_at)}`;
+  document.getElementById('lb-title').textContent = `媒体 ${state.lbIndex + 1} / ${state.assets.length} · ${new Date(a.captured_at).toLocaleString()}`;
   document.getElementById('lb-meta').innerHTML = `
+    <div>设备: ${deviceBadgeHTML(a.device_id, false)} · 类型: ${esc(a.kind)}</div>
     <div>ID: ${esc(a.id)}</div>
     <div>分辨率: ${a.width || '?'}×${a.height || '?'} · ${(a.size_bytes / 1024).toFixed(1)} KB</div>
     <div>分层: ${esc(a.storage_tier)} (${esc(a.compression_codec)})</div>
@@ -672,34 +1005,41 @@ function openBackfillModal(startMs, endMs) {
 }
 
 function initUI() {
-  // Init date & token
   const now = new Date();
   const pad2 = n => String(n).padStart(2, '0');
   document.getElementById('date-picker').value =
     `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
   document.getElementById('token-input').value = state.token;
 
-  // Navigation tabs
   document.querySelectorAll('.nav-item').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
       document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
       btn.classList.add('active');
-      document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+      document.getElementById('tab-' + btn.dataset.tab)?.classList.add('active');
     });
   });
 
   document.getElementById('btn-refresh').onclick = loadAll;
   document.getElementById('date-picker').onchange = loadAll;
   document.getElementById('range-mode').onchange = loadAll;
+
   const devFilterEl = document.getElementById('device-filter');
   if (devFilterEl) devFilterEl.onchange = loadAll;
+
+  const kindFilterEl = document.getElementById('asset-kind-filter');
+  if (kindFilterEl) kindFilterEl.onchange = loadAll;
+
+  const scopeEl = document.getElementById('asset-scope');
+  if (scopeEl) scopeEl.onchange = loadAll;
+
   document.getElementById('btn-today').onclick = () => {
     const d = new Date();
     document.getElementById('date-picker').value =
       `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
     loadAll();
   };
+
   const shiftDay = delta => {
     const [y, m, d] = document.getElementById('date-picker').value.split('-').map(Number);
     const dt = new Date(y, m - 1, d + delta);
@@ -722,7 +1062,6 @@ function initUI() {
     if (e.target.checked) state.refreshTimer = setInterval(loadAll, 30_000);
   };
 
-  // Focus Session Toggle
   document.getElementById('btn-session-toggle').onclick = async () => {
     const btn = document.getElementById('btn-session-toggle');
     const titleEl = document.getElementById('quick-session-title');
@@ -749,7 +1088,6 @@ function initUI() {
     }
   };
 
-  // Save Journal
   document.getElementById('btn-save-journal').onclick = async () => {
     const title = document.getElementById('jrn-title').value.trim();
     const body_md = document.getElementById('jrn-body').value.trim();
@@ -766,7 +1104,6 @@ function initUI() {
     }
   };
 
-  // Lightbox controls
   const closeLB = () => document.getElementById('lightbox').classList.add('hidden');
   document.getElementById('lb-close').onclick = closeLB;
   document.getElementById('lightbox-close-bg').onclick = closeLB;
@@ -798,7 +1135,6 @@ function initUI() {
     }
   };
 
-  // Backfill modal controls
   const closeBF = () => document.getElementById('backfill-modal').classList.add('hidden');
   document.getElementById('bf-close').onclick = closeBF;
   document.getElementById('bf-close-bg').onclick = closeBF;
