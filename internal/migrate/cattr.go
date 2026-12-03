@@ -261,7 +261,7 @@ func MigrateCattrDump(ctx context.Context, db *sqlite.DB, assetStore *assets.Sto
 			hashName := sha256String(strconv.FormatInt(iv.ID, 10)) + ".jpg"
 			srcPath := filepath.Join(opts.ScreenshotsDir, hashName)
 			fi, err := os.Stat(srcPath)
-			if err != nil || fi.IsDir() {
+			if err != nil || fi.IsDir() || fi.Size() <= 0 {
 				continue
 			}
 			report.ScreenshotsFound++
@@ -284,6 +284,7 @@ func MigrateCattrDump(ctx context.Context, db *sqlite.DB, assetStore *assets.Sto
 				continue
 			}
 			assetID := id.NewULIDAt(iv.EndAtMs)
+			var alreadyImported bool
 			writeRes, wErr := assetStore.WriteStream(
 				sf,
 				assetID,
@@ -295,12 +296,18 @@ func MigrateCattrDump(ctx context.Context, db *sqlite.DB, assetStore *assets.Sto
 					if fErr != nil || existing == nil {
 						return "", fErr
 					}
+					if existing.DeviceID == opts.DeviceID && existing.CapturedAt == iv.EndAtMs {
+						alreadyImported = true
+					}
 					return existing.FilePath, nil
 				},
 			)
 			_ = sf.Close()
 			if wErr != nil {
 				return report, fmt.Errorf("migrate screenshot interval %d: %w", iv.ID, wErr)
+			}
+			if alreadyImported {
+				continue
 			}
 
 			if writeRes.Deduplicated {
