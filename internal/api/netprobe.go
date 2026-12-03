@@ -3,12 +3,15 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
 )
 
 const defaultTailscaledSock = "/run/tailscale/tailscaled.sock"
@@ -163,17 +166,49 @@ func (s *Server) inspectTailscalePeer(ctx context.Context, clientIP string) Tail
 }
 
 type EnrichedDevice struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	OS             string `json:"os"`
-	LastSeenAt     int64  `json:"last_seen_at"`
-	Status         string `json:"status"` // "collecting", "online", "offline"
-	Collecting     bool   `json:"collecting"`
-	TailscaleOnline bool  `json:"tailscale_online"`
-	TailscaleMode  string `json:"tailscale_mode,omitempty"` // "direct", "relay", "offline", "unknown"
-	TailscaleRelay string `json:"tailscale_relay,omitempty"`
-	TailscaleIP    string `json:"tailscale_ip,omitempty"`
-	CurAddr        string `json:"cur_addr,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	OS              string   `json:"os"`
+	LastSeenAt      int64    `json:"last_seen_at"`
+	Status          string   `json:"status"` // "collecting", "online", "offline"
+	PowerState      string   `json:"power_state"`    // powered_on, powered_on_agent_stopped, off_or_sleep, screen_on, standby, offline
+	ActivityState   string   `json:"activity_state"` // active, meeting, idle, standby, offline
+	ActivitySummary string   `json:"activity_summary"`
+	Collecting      bool     `json:"collecting"`
+	TailscaleOnline bool     `json:"tailscale_online"`
+	TailscaleMode   string   `json:"tailscale_mode,omitempty"` // "direct", "relay", "offline", "unknown"
+	TailscaleRelay  string   `json:"tailscale_relay,omitempty"`
+	TailscaleIP     string   `json:"tailscale_ip,omitempty"`
+	CurAddr         string   `json:"cur_addr,omitempty"`
+	LastEventAt     int64    `json:"last_event_at,omitempty"`
+	LastMetricAt    int64    `json:"last_metric_at,omitempty"`
+	LastProcess     string   `json:"last_process,omitempty"`
+	LastTitle       string   `json:"last_title,omitempty"`
+	LastDocument    string   `json:"last_document,omitempty"`
+	LastDomain      string   `json:"last_domain,omitempty"`
+	LastActivityPct int      `json:"last_activity_pct,omitempty"`
+	CpuPct          *float64 `json:"cpu_pct,omitempty"`
+	BatteryPct      *float64 `json:"battery_pct,omitempty"`
+	BatteryCharging *float64 `json:"battery_charging,omitempty"`
+	BatteryTempC    *float64 `json:"battery_temp_c,omitempty"`
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func shortCtx(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "…"
 }
 
 func matchTailscalePeerForDevice(doc *tailscaleStatusDoc, devName, devID, devOS string) *tailscalePeerNode {
@@ -218,14 +253,42 @@ func (s *Server) enrichDevicesStatus(ctx context.Context, devices []EnrichedDevi
 	}
 	doc, _ := queryTailscaleStatus(ctx, sock)
 
-	const collectingWindowMs = 3 * 60 * 1000
-	const recentWindowMs = 20 * 60 * 1000
+	var signals map[string]sqlite.DeviceLiveSignal
+	if s.db != nil && len(devices) > 0 {
+		ids := make([]string, len(devices))
+		for i, d := range devices {
+			ids[i] = d.ID
+		}
+		signals, _ = s.db.QueryDeviceLiveSignals(ctx, ids)
+	}
+
+	const activeEventWindowMs = 3 * 60 * 1000
+	const collectingWindowMs = 5 * 60 * 1000
+	const mobileStandbyWindowMs = 25 * 60 * 1000
 
 	for i := range devices {
 		d := &devices[i]
-		ageMs := nowMs - d.LastSeenAt
-		d.Collecting = d.LastSeenAt > 0 && ageMs <= collectingWindowMs
-		recent := d.LastSeenAt > 0 && ageMs <= recentWindowMs
+		sig := signals[d.ID]
+		d.LastEventAt = sig.LastEventAt
+		d.LastMetricAt = sig.LastMetricAt
+		d.LastProcess = sig.LastProcess
+		d.LastTitle = sig.LastTitle
+		d.LastDocument = sig.LastDocument
+		d.LastDomain = sig.LastDomain
+		d.LastActivityPct = sig.LastActivityPct
+		d.CpuPct = sig.CpuPct
+		d.BatteryPct = sig.BatteryPct
+		d.BatteryCharging = sig.BatteryCharging
+		d.BatteryTempC = sig.BatteryTempC
+
+		lastTelemetryAt := d.LastSeenAt
+		if sig.LastEventAt > lastTelemetryAt {
+			lastTelemetryAt = sig.LastEventAt
+		}
+		if sig.LastMetricAt > lastTelemetryAt {
+			lastTelemetryAt = sig.LastMetricAt
+		}
+		d.Collecting = lastTelemetryAt > 0 && (nowMs-lastTelemetryAt) <= collectingWindowMs
 
 		peer := matchTailscalePeerForDevice(doc, d.Name, d.ID, d.OS)
 		if peer != nil {
@@ -249,13 +312,80 @@ func (s *Server) enrichDevicesStatus(ctx context.Context, devices []EnrichedDevi
 			d.TailscaleMode = "unknown"
 		}
 
-		switch {
-		case d.Collecting:
+		isAndroid := strings.EqualFold(d.OS, "android")
+		eventRecent := sig.LastEventAt > 0 && (nowMs-sig.LastEventAt) <= activeEventWindowMs
+
+		if isAndroid {
+			appName := firstNonEmpty(sig.LastTitle, sig.LastProcess, "未知应用")
+			batSuffix := ""
+			if sig.BatteryPct != nil {
+				chgTxt := ""
+				if sig.BatteryCharging != nil && *sig.BatteryCharging >= 0.5 {
+					chgTxt = " ⚡充电"
+				}
+				batSuffix = fmt.Sprintf(" · 电量 %.0f%%%s", *sig.BatteryPct, chgTxt)
+			}
+
+			switch {
+			case eventRecent && !sig.LastIsIdle:
+				d.PowerState = "screen_on"
+				d.ActivityState = "active"
+				d.Status = "collecting"
+				d.ActivitySummary = fmt.Sprintf("开机·亮屏使用 %s%s", shortCtx(appName, 18), batSuffix)
+			case d.TailscaleOnline || (lastTelemetryAt > 0 && (nowMs-lastTelemetryAt) <= mobileStandbyWindowMs):
+				d.PowerState = "standby"
+				d.ActivityState = "standby"
+				if d.Collecting {
+					d.Status = "collecting"
+				} else {
+					d.Status = "online"
+				}
+				d.ActivitySummary = fmt.Sprintf("开机·息屏待机（上次:%s%s）", shortCtx(appName, 14), batSuffix)
+			default:
+				d.PowerState = "offline"
+				d.ActivityState = "offline"
+				d.Status = "offline"
+				d.ActivitySummary = fmt.Sprintf("离线/休眠（上次:%s%s）", shortCtx(appName, 14), batSuffix)
+			}
+			continue
+		}
+
+		// Desktop / PC classification
+		ctxLabel := firstNonEmpty(sig.LastDocument, sig.LastDomain, sig.LastTitle, sig.LastProcess)
+		procLabel := firstNonEmpty(sig.LastProcess, "未知应用")
+		cpuSuffix := ""
+		if sig.CpuPct != nil {
+			cpuSuffix = fmt.Sprintf(" · CPU %.0f%%", *sig.CpuPct)
+		}
+
+		if d.Collecting {
+			d.PowerState = "powered_on"
 			d.Status = "collecting"
-		case d.TailscaleOnline || recent:
+			switch {
+			case eventRecent && sig.LastInMeeting:
+				d.ActivityState = "meeting"
+				d.ActivitySummary = fmt.Sprintf("已开机·影音/会议中（%s）", shortCtx(firstNonEmpty(ctxLabel, procLabel), 20))
+			case eventRecent && !sig.LastIsIdle:
+				d.ActivityState = "active"
+				actNote := ""
+				if sig.LastActivityPct > 0 {
+					actNote = fmt.Sprintf(" · 键鼠 %d%%", sig.LastActivityPct)
+				}
+				d.ActivitySummary = fmt.Sprintf("已开机·正在用 %s%s", shortCtx(procLabel, 18), actNote)
+			default:
+				d.ActivityState = "idle"
+				d.ActivitySummary = fmt.Sprintf("已开机·人离开/锁屏待机%s", cpuSuffix)
+			}
+		} else if d.TailscaleOnline {
+			d.PowerState = "powered_on_agent_stopped"
+			d.ActivityState = "standby"
 			d.Status = "online"
-		default:
+			d.ActivitySummary = fmt.Sprintf("已开机(未开采集)·上次:%s", shortCtx(procLabel, 16))
+		} else {
+			d.PowerState = "off_or_sleep"
+			d.ActivityState = "offline"
 			d.Status = "offline"
+			d.ActivitySummary = fmt.Sprintf("已关机/休眠·上次:%s", shortCtx(procLabel, 16))
 		}
 	}
 	return devices

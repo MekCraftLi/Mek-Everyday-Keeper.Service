@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/model"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
 )
@@ -151,16 +152,21 @@ func TestNetProbeEndpointsWithMockTailscaleSocket(t *testing.T) {
 		t.Fatalf("unexpected upload response: %+v", ulJSON)
 	}
 
-	// 4. Enrich device status
+	// 4. Enrich device status (standby/active/off_or_sleep)
 	nowMs := int64(1796285000000)
+	if _, _, err := db.IngestEvents(t.Context(), &model.Device{ID: "android-rmx3700", Name: "RMX3700", OS: "android", LastSeenAt: nowMs - 30_000}, []model.WindowEvent{
+		{ID: "01TESTEV000000000000000001", DeviceID: "android-rmx3700", StartAt: nowMs - 60_000, EndAt: nowMs - 10_000, DurationMs: 50_000, ProcessName: "tv.danmaku.bili", WindowTitle: "哔哩哔哩"},
+	}, nil); err != nil {
+		t.Fatalf("ingest test android event: %v", err)
+	}
 	enriched := srv.enrichDevicesStatus(t.Context(), []EnrichedDevice{
 		{ID: "android-rmx3700", Name: "RMX3700", OS: "android", LastSeenAt: nowMs - 30_000},
 		{ID: "win-old", Name: "OldPC", OS: "windows", LastSeenAt: nowMs - 3600_000},
 	}, nowMs)
-	if enriched[0].Status != "collecting" || enriched[0].TailscaleMode != "direct" || !enriched[0].TailscaleOnline {
+	if enriched[0].PowerState != "screen_on" || enriched[0].ActivityState != "active" || enriched[0].TailscaleMode != "direct" {
 		t.Fatalf("unexpected enriched android device: %+v", enriched[0])
 	}
-	if enriched[1].Status != "offline" || enriched[1].TailscaleOnline {
+	if enriched[1].PowerState != "off_or_sleep" || enriched[1].ActivityState != "offline" || enriched[1].TailscaleOnline {
 		t.Fatalf("unexpected enriched offline device: %+v", enriched[1])
 	}
 }

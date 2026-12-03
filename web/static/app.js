@@ -3,6 +3,8 @@ const state = {
   deviceId: localStorage.getItem('keeper_device_id') || '',
   devices: [],
   deviceStats: new Map(),
+  cpuBuckets: [],
+  batLvlBuckets: [],
   blocks: [],
   sessions: [],
   assets: [],
@@ -288,6 +290,8 @@ async function loadAll() {
     }
 
     state.blocks = tl.blocks || [];
+    state.cpuBuckets = cpuRes.buckets || [];
+    state.batLvlBuckets = batLvlRes.buckets || [];
     state.sessions = sessionsRes.sessions || [];
     state.assets = (assetsRes.assets || []).slice().sort((a, b) => b.captured_at - a.captured_at);
 
@@ -342,16 +346,40 @@ async function loadAll() {
 }
 
 function deviceStatusMeta(d) {
-  const st = d?.status || 'offline';
-  let label = '⚪ 离线';
+  const act = d?.activity_state || 'offline';
+  const pwr = d?.power_state || 'offline';
+  let label = '⚫ 离线';
+  let shortLbl = '离线';
   let cls = 'st-offline';
-  if (st === 'collecting') {
-    label = '🟢 采集中';
+
+  if (act === 'active') {
+    label = d?.os === 'android' ? '🟢 开机·亮屏活跃' : '🟢 开机·键鼠活跃';
+    shortLbl = '活跃';
     cls = 'st-collecting';
-  } else if (st === 'online') {
-    label = '🔵 在线';
-    cls = 'st-online';
+  } else if (act === 'meeting') {
+    label = '📺 开机·影音会议';
+    shortLbl = '影音';
+    cls = 'st-collecting';
+  } else if (act === 'idle') {
+    label = '🟠 开机·离开待机';
+    shortLbl = '待机';
+    cls = 'st-idle';
+  } else if (act === 'standby') {
+    if (pwr === 'powered_on_agent_stopped') {
+      label = '🔵 开机(未开采集)';
+      shortLbl = '开机未采';
+      cls = 'st-online';
+    } else {
+      label = '🌙 开机·息屏待机';
+      shortLbl = '待机';
+      cls = 'st-online';
+    }
+  } else if (pwr === 'off_or_sleep') {
+    label = '⚫ 关机/休眠';
+    shortLbl = '关机';
+    cls = 'st-offline';
   }
+
   const tsMode = d?.tailscale_mode || 'unknown';
   let linkLabel = '';
   let linkCls = '';
@@ -365,43 +393,75 @@ function deviceStatusMeta(d) {
     linkLabel = '通道断开';
     linkCls = 'offline';
   }
-  return { st, label, cls, linkLabel, linkCls };
+  return { act, pwr, label, shortLbl, cls, linkLabel, linkCls };
+}
+
+function buildHumanNowSummary() {
+  const pc = state.devices.find(d => d.os !== 'android');
+  const mob = state.devices.find(d => d.os === 'android');
+  const pcAct = pc?.activity_state || 'offline';
+  const mobAct = mob?.activity_state || 'offline';
+  const pcActive = pcAct === 'active' || pcAct === 'meeting';
+  const mobActive = mobAct === 'active';
+
+  const pcShort = !pc ? '无桌面' : pcAct === 'active' ? `电脑(${pc.last_process || '活跃'})` : pcAct === 'meeting' ? '电脑影音' : pcAct === 'idle' ? '电脑闲置' : pc?.power_state === 'powered_on_agent_stopped' ? '电脑开机未采' : '电脑关机';
+  const mobApp = mob ? (resolveAppDisplay(mob.last_process, mob.id, mob.last_title).label) : '';
+  const mobShort = !mob ? '无手机' : mobAct === 'active' ? `手机(${mobApp})` : mobAct === 'standby' ? '手机待机' : '手机离线';
+
+  let text = `${pcShort} · ${mobShort}`;
+  let cls = 'st-offline';
+  if (pcActive && mobActive) {
+    text = `⚡ 双端并用：${pcShort} + ${mobShort}`;
+    cls = 'st-collecting';
+  } else if (pcActive) {
+    text = `🧑‍💻 正在用电脑（${pc.last_process || '活跃'}）· ${mobShort}`;
+    cls = 'st-collecting';
+  } else if (mobActive) {
+    text = `📱 正在用手机（${mobApp}）· ${pcShort}`;
+    cls = 'st-collecting';
+  } else if (pcAct === 'idle' || mobAct === 'standby' || pc?.power_state === 'powered_on_agent_stopped') {
+    text = `🌙 暂未操作：${pcShort} · ${mobShort}`;
+    cls = 'st-online';
+  } else {
+    text = `⚫ 双端离线：${pcShort} · ${mobShort}`;
+  }
+  return { text, cls };
 }
 
 function renderStatus(st) {
   const srvBadge = document.getElementById('srv-status-badge');
   const dot = document.getElementById('brand-dot');
   const pill = document.getElementById('mobile-status-pill');
+  const summary = buildHumanNowSummary();
   const onlineCnt = state.devices.filter(d => d.status === 'collecting' || d.status === 'online').length;
-  const colCnt = state.devices.filter(d => d.status === 'collecting').length;
   const devBrief = state.devices
     .map(d => {
       const m = deviceStatusMeta(d);
       const ico = d.os === 'android' ? '📱' : '💻';
-      return `${ico}${d.name}:${m.st === 'collecting' ? '采集' : m.st === 'online' ? '在线' : '离线'}`;
+      return `${ico}${d.name}:${m.shortLbl}`;
     })
     .join(' · ');
 
   if (srvBadge) {
-    srvBadge.textContent = devBrief ? `在线 v${st.version} · ${colCnt}采/${onlineCnt}在线` : `在线 · v${st.version}`;
+    srvBadge.textContent = devBrief || `在线 · v${st.version}`;
   }
   if (dot) dot.classList.add('online');
   const c = st.counts || {};
   if (pill) {
-    pill.textContent = devBrief || `在线 · ${c.devices || state.devices.length} 台设备`;
+    pill.textContent = summary.text;
   }
   const countsEl = document.getElementById('db-mini-counts');
   if (countsEl) {
     countsEl.textContent = `设备 ${c.devices || 0}（在线 ${onlineCnt}）· 事件 ${c.window_events || 0} · 媒体 ${c.assets || 0}`;
   }
-  renderTopDeviceStatusBar(st);
+  renderTopDeviceStatusBar(st, summary);
 }
 
-function renderTopDeviceStatusBar(st) {
+function renderTopDeviceStatusBar(st, summary = buildHumanNowSummary()) {
   const bar = document.getElementById('top-device-status-bar');
   if (!bar) return;
   const chips = [
-    `<span class="status-chip st-collecting">🟢 服务端 v${esc(st?.version || '')} 在线</span>`,
+    `<span class="status-chip ${summary.cls}" title="综合双端判断你当前是否在操作电脑或手机">${esc(summary.text)}</span>`,
   ];
   for (const d of state.devices) {
     const m = deviceStatusMeta(d);
@@ -409,9 +469,11 @@ function renderTopDeviceStatusBar(st) {
     const ico = isAndroid ? '📱' : '💻';
     const isSel = state.deviceId === d.id;
     const linkHTML = m.linkLabel ? `<span class="link-tag ${m.linkCls}">${esc(m.linkLabel)}</span>` : '';
-    const tip = `${d.name} (${d.id}) · 状态=${m.label} · 最近同步=${fmtRelativeTime(d.last_seen_at)}${d.cur_addr ? ' · ' + d.cur_addr : ''}`;
+    const desc = d.activity_summary || m.label;
+    const refTs = Math.max(d.last_seen_at || 0, d.last_event_at || 0);
+    const tip = `${d.name} (${d.id}) · ${desc} · 最近活动=${fmtRelativeTime(refTs)}${d.cur_addr ? ' · ' + d.cur_addr : ''}`;
     chips.push(
-      `<button type="button" class="status-chip ${m.cls} ${isSel ? 'active' : ''}" data-dev-id="${esc(d.id)}" title="${esc(tip)}">${ico} <strong>${esc(d.name)}</strong> ${m.label} ${linkHTML}<span class="muted">· ${fmtRelativeTime(d.last_seen_at)}</span></button>`,
+      `<button type="button" class="status-chip ${m.cls} ${isSel ? 'active' : ''}" data-dev-id="${esc(d.id)}" title="${esc(tip)}">${ico} <strong>${esc(d.name)}</strong> ${esc(desc)} ${linkHTML}<span class="muted">· ${fmtRelativeTime(refTs)}</span></button>`,
     );
   }
   bar.innerHTML = chips.join('');
@@ -423,22 +485,48 @@ function renderTopDeviceStatusBar(st) {
   });
 }
 
+function summarizeDeviceRange(devId) {
+  const list = state.blocks.filter(b => b.device_id === devId);
+  if (!list.length) return '';
+  let minT = Infinity;
+  let maxT = -Infinity;
+  const byApp = new Map();
+  for (const b of list) {
+    if (b.start_at < minT) minT = b.start_at;
+    if (b.end_at > maxT) maxT = b.end_at;
+    if (!b.is_idle && b.process_name) {
+      byApp.set(b.process_name, (byApp.get(b.process_name) || 0) + b.duration_ms);
+    }
+  }
+  let topProc = '';
+  let topMs = 0;
+  for (const [k, v] of byApp.entries()) {
+    if (v > topMs) {
+      topMs = v;
+      topProc = k;
+    }
+  }
+  const topName = topProc ? resolveAppDisplay(topProc, devId, '').label : '';
+  return `时段 ${fmtShortClock(minT)}–${fmtShortClock(maxT)}${topName ? ' · 常做:' + topName : ''}`;
+}
+
 function renderDeviceStrip(totalOv, batLvl, batTemp, batChg, cpuBuckets) {
   const el = document.getElementById('device-strip');
   if (!el) return;
 
   const totalActive = state.devices.reduce((acc, d) => acc + ((state.deviceStats.get(d.id)?.active_ms) || 0), 0) || (totalOv.active_ms || 0);
   const allActive = state.deviceId === '';
+  const summary = buildHumanNowSummary();
 
   const cards = [
     `<button type="button" class="device-pill ${allActive ? 'active' : ''}" data-dev-id="">
       <div class="device-pill-head">
         <span>🌐 全部设备（双端汇总）</span>
-        <span class="dev-badge">${state.devices.length} 台</span>
+        <span class="status-chip ${summary.cls}" style="padding:1px 7px">${esc(summary.text)}</span>
       </div>
       <div class="device-pill-sub">
-        <span>总活跃 ${fmtDur(totalActive)}</span>
-        <span>${state.assets.length} 个媒体 · ${state.blocks.length} 段活动</span>
+        <span>总活跃 ${fmtDur(totalActive)} · ${state.assets.length} 个媒体</span>
+        <span>${state.blocks.length} 段活动区间</span>
       </div>
     </button>`,
   ];
@@ -453,11 +541,12 @@ function renderDeviceStrip(totalOv, batLvl, batTemp, batChg, cpuBuckets) {
     const m = deviceStatusMeta(d);
     const isAndroid = d.os === 'android';
     const isSelected = state.deviceId === d.id;
-    let extra = `${ov.event_count || 0} 条记录`;
-    if (isAndroid && latestBat !== null) {
+    const rangeTxt = summarizeDeviceRange(d.id);
+    let extra = rangeTxt || `${ov.event_count || 0} 条记录`;
+    if (isAndroid && latestBat !== null && !rangeTxt) {
       extra = `电量 ${latestBat}%${latestTemp ? ' · ' + latestTemp + '°C' : ''}${latestChg ? ' ⚡充电' : ''}`;
-    } else if (!isAndroid && latestCpu !== null) {
-      extra = `CPU ${latestCpu}% · 截图 ${ov.screenshot_count || 0}`;
+    } else if (!isAndroid && !rangeTxt && latestCpu !== null) {
+      extra = `CPU ${latestCpu}%`;
     }
     const linkBadge = m.linkLabel ? `<span class="link-tag ${m.linkCls}">${esc(m.linkLabel)}</span>` : '';
 
@@ -465,14 +554,16 @@ function renderDeviceStrip(totalOv, batLvl, batTemp, batChg, cpuBuckets) {
       <button type="button" class="device-pill ${isSelected ? 'active' : ''}" data-dev-id="${esc(d.id)}">
         <div class="device-pill-head">
           <span>${isAndroid ? '📱' : '💻'} ${esc(d.name)}</span>
-          <span style="display:inline-flex;gap:5px;align-items:center">
+          <span style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap">
             <span class="status-chip ${m.cls}" style="padding:1px 6px">${m.label}</span>
             ${linkBadge}
-            <span class="dev-badge ${isAndroid ? 'android' : 'win'}">${esc(d.os)}</span>
           </span>
         </div>
         <div class="device-pill-sub">
-          <span>活跃 ${fmtDur(ov.active_ms || 0)} · ${extra}</span>
+          <span><strong>实时：</strong>${esc(d.activity_summary || m.label)}</span>
+        </div>
+        <div class="device-pill-sub">
+          <span>活跃 ${fmtDur(ov.active_ms || 0)}${!isAndroid && ov.idle_ms ? ' · 空闲 ' + fmtDur(ov.idle_ms) : ''} · ${esc(extra)}</span>
           <span>同步于 ${fmtRelativeTime(d.last_seen_at)}</span>
         </div>
       </button>
@@ -744,21 +835,63 @@ function setupTimelineInteraction() {
     }
 
     const ts = state.viewStartMs + ratio * (state.viewEndMs - state.viewStartMs);
-    const blk = findBlockAt(ts);
+    const pcBlk = state.blocks.find(b => !isMobileBlock(b) && ts >= b.start_at && ts <= b.end_at) || null;
+    const mobBlk = state.blocks.find(b => isMobileBlock(b) && ts >= b.start_at && ts <= b.end_at) || null;
+    const blk = pcBlk || mobBlk || findBlockAt(ts);
     const asset = findNearestAsset(ts);
+
+    const nearestMetricNear = (buckets, maxGapMs) => {
+      let best = null;
+      let bestDiff = maxGapMs;
+      for (const b of (buckets || [])) {
+        const diff = Math.abs(b.bucket_ts - ts);
+        if (diff <= bestDiff) {
+          bestDiff = diff;
+          best = b;
+        }
+      }
+      return best;
+    };
+    const cpuNear = nearestMetricNear(state.cpuBuckets, 3 * 60 * 1000);
+    const batNear = nearestMetricNear(state.batLvlBuckets, 5 * 60 * 1000);
+
+    const pcStateLine = (() => {
+      if (pcBlk) {
+        const disp = resolveAppDisplay(pcBlk.process_name, pcBlk.device_id, pcBlk.sample_title);
+        if (pcBlk.in_meeting) return `📺 电脑影音/会议 · ${esc(disp.label)}`;
+        if (pcBlk.is_idle) return `🟠 电脑开机·空闲离开`;
+        return `🟢 电脑开机活跃 · ${esc(disp.label)}`;
+      }
+      if (cpuNear) return `🔵 电脑开机运行 (CPU ${cpuNear.avg.toFixed(0)}%)`;
+      return `⚫ 电脑未开机/未采集`;
+    })();
+
+    const mobStateLine = (() => {
+      if (mobBlk) {
+        const disp = resolveAppDisplay(mobBlk.process_name, mobBlk.device_id, mobBlk.sample_title);
+        return mobBlk.is_idle
+          ? `🌙 手机息屏待机`
+          : `🟢 手机亮屏使用 · ${esc(disp.label)}`;
+      }
+      if (batNear) return `🌙 手机开机待机 (电量 ${Math.round(batNear.avg)}%)`;
+      return `⚪ 手机无此刻记录`;
+    })();
 
     const metaEl = document.getElementById('preview-meta');
     if (blk) {
       const disp = resolveAppDisplay(blk.process_name, blk.device_id, blk.sample_title);
       metaEl.innerHTML = `
-        <div><strong>时刻：</strong>${fmtClock(ts)} ${deviceBadgeHTML(blk.device_id, false)}</div>
-        <div><strong>应用：</strong><span class="app-cell">${appIconHTML(blk.process_name, blk.device_id)} ${esc(disp.label)}</span></div>
-        <div><strong>上下文：</strong>${esc(blk.document || blk.domain || blk.sample_title || disp.raw)}</div>
+        <div><strong>时刻：</strong>${fmtClock(ts)}</div>
+        <div><strong>💻：</strong>${pcStateLine}</div>
+        <div><strong>📱：</strong>${mobStateLine}</div>
+        <div style="margin-top:4px"><strong>焦点应用：</strong><span class="app-cell">${appIconHTML(blk.process_name, blk.device_id)} ${esc(disp.label)}</span></div>
+        <div class="muted">${esc(blk.document || blk.domain || blk.sample_title || disp.raw)}</div>
       `;
     } else {
       metaEl.innerHTML = `
         <div><strong>时刻：</strong>${fmtClock(ts)}</div>
-        <div class="muted">该时刻暂无前台窗口记录</div>
+        <div><strong>💻：</strong>${pcStateLine}</div>
+        <div><strong>📱：</strong>${mobStateLine}</div>
       `;
     }
 

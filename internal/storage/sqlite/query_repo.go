@@ -99,6 +99,79 @@ func (db *DB) ListDevices(ctx context.Context) ([]model.Device, error) {
 	return out, rows.Err()
 }
 
+type DeviceLiveSignal struct {
+	LastEventAt     int64
+	LastProcess     string
+	LastTitle       string
+	LastDocument    string
+	LastDomain      string
+	LastIsIdle      bool
+	LastInMeeting   bool
+	LastActivityPct int
+	LastMetricAt    int64
+	CpuPct          *float64
+	BatteryPct      *float64
+	BatteryCharging *float64
+	BatteryTempC    *float64
+}
+
+func (db *DB) QueryDeviceLiveSignals(ctx context.Context, deviceIDs []string) (map[string]DeviceLiveSignal, error) {
+	out := make(map[string]DeviceLiveSignal, len(deviceIDs))
+	for _, id := range deviceIDs {
+		var sig DeviceLiveSignal
+		var actPct sql.NullInt64
+		err := db.readDB.QueryRowContext(ctx, `
+			SELECT process_name, COALESCE(window_title,''), COALESCE(document,''), COALESCE(domain,''),
+			       end_at, is_idle, in_meeting, activity_pct
+			FROM window_events
+			WHERE device_id = ?
+			ORDER BY end_at DESC
+			LIMIT 1
+		`, id).Scan(
+			&sig.LastProcess, &sig.LastTitle, &sig.LastDocument, &sig.LastDomain,
+			&sig.LastEventAt, &sig.LastIsIdle, &sig.LastInMeeting, &actPct,
+		)
+		if err == nil && actPct.Valid {
+			sig.LastActivityPct = int(actPct.Int64)
+		}
+
+		var maxMetricTS sql.NullInt64
+		if err := db.readDB.QueryRowContext(ctx, `
+			SELECT MAX(ts) FROM metric_samples WHERE device_id = ?
+		`, id).Scan(&maxMetricTS); err == nil && maxMetricTS.Valid {
+			sig.LastMetricAt = maxMetricTS.Int64
+		}
+
+		for _, metricName := range []string{"cpu.usage_pct", "battery.level_pct", "battery.charging", "battery.temp_c"} {
+			var val float64
+			var ts int64
+			err := db.readDB.QueryRowContext(ctx, `
+				SELECT value, ts FROM metric_samples
+				WHERE device_id = ? AND metric = ?
+				ORDER BY ts DESC LIMIT 1
+			`, id, metricName).Scan(&val, &ts)
+			if err == nil {
+				if ts > sig.LastMetricAt {
+					sig.LastMetricAt = ts
+				}
+				v := val
+				switch metricName {
+				case "cpu.usage_pct":
+					sig.CpuPct = &v
+				case "battery.level_pct":
+					sig.BatteryPct = &v
+				case "battery.charging":
+					sig.BatteryCharging = &v
+				case "battery.temp_c":
+					sig.BatteryTempC = &v
+				}
+			}
+		}
+		out[id] = sig
+	}
+	return out, nil
+}
+
 func (db *DB) QuerySummary(ctx context.Context, fromMs, toMs int64, groupBy, deviceID string) ([]SummaryBucket, error) {
 	devClause := ""
 	devArgs := []any{fromMs, toMs}

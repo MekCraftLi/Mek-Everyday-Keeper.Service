@@ -101,6 +101,7 @@ button.status-chip:hover { border-color: var(--accent); }
 button.status-chip.active { border-color: var(--accent); background: rgba(56, 189, 248, 0.14); }
 .status-chip.st-collecting { border-color: rgba(34, 197, 94, 0.45); color: #86efac; }
 .status-chip.st-online { border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; }
+.status-chip.st-idle { border-color: rgba(245, 158, 11, 0.45); color: #fcd34d; }
 .status-chip.st-offline { border-color: rgba(148, 163, 184, 0.25); color: var(--muted); }
 .link-tag {
   padding: 1px 5px;
