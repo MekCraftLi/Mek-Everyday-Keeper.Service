@@ -150,4 +150,17 @@ func TestNetProbeEndpointsWithMockTailscaleSocket(t *testing.T) {
 	if ulJSON.ReceivedBytes != 32768 || ulJSON.Tailscale.Mode != "direct" {
 		t.Fatalf("unexpected upload response: %+v", ulJSON)
 	}
+
+	// 4. Enrich device status
+	nowMs := int64(1796285000000)
+	enriched := srv.enrichDevicesStatus(t.Context(), []EnrichedDevice{
+		{ID: "android-rmx3700", Name: "RMX3700", OS: "android", LastSeenAt: nowMs - 30_000},
+		{ID: "win-old", Name: "OldPC", OS: "windows", LastSeenAt: nowMs - 3600_000},
+	}, nowMs)
+	if enriched[0].Status != "collecting" || enriched[0].TailscaleMode != "direct" || !enriched[0].TailscaleOnline {
+		t.Fatalf("unexpected enriched android device: %+v", enriched[0])
+	}
+	if enriched[1].Status != "offline" || enriched[1].TailscaleOnline {
+		t.Fatalf("unexpected enriched offline device: %+v", enriched[1])
+	}
 }

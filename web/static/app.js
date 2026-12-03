@@ -341,18 +341,86 @@ async function loadAll() {
   }
 }
 
+function deviceStatusMeta(d) {
+  const st = d?.status || 'offline';
+  let label = '⚪ 离线';
+  let cls = 'st-offline';
+  if (st === 'collecting') {
+    label = '🟢 采集中';
+    cls = 'st-collecting';
+  } else if (st === 'online') {
+    label = '🔵 在线';
+    cls = 'st-online';
+  }
+  const tsMode = d?.tailscale_mode || 'unknown';
+  let linkLabel = '';
+  let linkCls = '';
+  if (tsMode === 'direct') {
+    linkLabel = '直连';
+    linkCls = 'direct';
+  } else if (tsMode === 'relay') {
+    linkLabel = d.tailscale_relay ? `中转 ${d.tailscale_relay}` : '中转';
+    linkCls = 'relay';
+  } else if (tsMode === 'offline') {
+    linkLabel = '通道断开';
+    linkCls = 'offline';
+  }
+  return { st, label, cls, linkLabel, linkCls };
+}
+
 function renderStatus(st) {
   const srvBadge = document.getElementById('srv-status-badge');
   const dot = document.getElementById('brand-dot');
   const pill = document.getElementById('mobile-status-pill');
-  if (srvBadge) srvBadge.textContent = `在线 · v${st.version}`;
+  const onlineCnt = state.devices.filter(d => d.status === 'collecting' || d.status === 'online').length;
+  const colCnt = state.devices.filter(d => d.status === 'collecting').length;
+  const devBrief = state.devices
+    .map(d => {
+      const m = deviceStatusMeta(d);
+      const ico = d.os === 'android' ? '📱' : '💻';
+      return `${ico}${d.name}:${m.st === 'collecting' ? '采集' : m.st === 'online' ? '在线' : '离线'}`;
+    })
+    .join(' · ');
+
+  if (srvBadge) {
+    srvBadge.textContent = devBrief ? `在线 v${st.version} · ${colCnt}采/${onlineCnt}在线` : `在线 · v${st.version}`;
+  }
   if (dot) dot.classList.add('online');
   const c = st.counts || {};
-  if (pill) pill.textContent = `在线 · ${c.devices || state.devices.length} 台设备`;
+  if (pill) {
+    pill.textContent = devBrief || `在线 · ${c.devices || state.devices.length} 台设备`;
+  }
   const countsEl = document.getElementById('db-mini-counts');
   if (countsEl) {
-    countsEl.textContent = `设备 ${c.devices || 0} · 事件 ${c.window_events || 0} · 媒体 ${c.assets || 0}`;
+    countsEl.textContent = `设备 ${c.devices || 0}（在线 ${onlineCnt}）· 事件 ${c.window_events || 0} · 媒体 ${c.assets || 0}`;
   }
+  renderTopDeviceStatusBar(st);
+}
+
+function renderTopDeviceStatusBar(st) {
+  const bar = document.getElementById('top-device-status-bar');
+  if (!bar) return;
+  const chips = [
+    `<span class="status-chip st-collecting">🟢 服务端 v${esc(st?.version || '')} 在线</span>`,
+  ];
+  for (const d of state.devices) {
+    const m = deviceStatusMeta(d);
+    const isAndroid = d.os === 'android';
+    const ico = isAndroid ? '📱' : '💻';
+    const isSel = state.deviceId === d.id;
+    const linkHTML = m.linkLabel ? `<span class="link-tag ${m.linkCls}">${esc(m.linkLabel)}</span>` : '';
+    const tip = `${d.name} (${d.id}) · 状态=${m.label} · 最近同步=${fmtRelativeTime(d.last_seen_at)}${d.cur_addr ? ' · ' + d.cur_addr : ''}`;
+    chips.push(
+      `<button type="button" class="status-chip ${m.cls} ${isSel ? 'active' : ''}" data-dev-id="${esc(d.id)}" title="${esc(tip)}">${ico} <strong>${esc(d.name)}</strong> ${m.label} ${linkHTML}<span class="muted">· ${fmtRelativeTime(d.last_seen_at)}</span></button>`,
+    );
+  }
+  bar.innerHTML = chips.join('');
+  bar.querySelectorAll('button.status-chip').forEach(btn => {
+    btn.onclick = () => {
+      const target = btn.dataset.devId || '';
+      setSelectedDevice(state.deviceId === target ? '' : target);
+    };
+  });
 }
 
 function renderDeviceStrip(totalOv, batLvl, batTemp, batChg, cpuBuckets) {
@@ -382,6 +450,7 @@ function renderDeviceStrip(totalOv, batLvl, batTemp, batChg, cpuBuckets) {
 
   for (const d of state.devices) {
     const ov = state.deviceStats.get(d.id) || {};
+    const m = deviceStatusMeta(d);
     const isAndroid = d.os === 'android';
     const isSelected = state.deviceId === d.id;
     let extra = `${ov.event_count || 0} 条记录`;
@@ -390,12 +459,17 @@ function renderDeviceStrip(totalOv, batLvl, batTemp, batChg, cpuBuckets) {
     } else if (!isAndroid && latestCpu !== null) {
       extra = `CPU ${latestCpu}% · 截图 ${ov.screenshot_count || 0}`;
     }
+    const linkBadge = m.linkLabel ? `<span class="link-tag ${m.linkCls}">${esc(m.linkLabel)}</span>` : '';
 
     cards.push(`
       <button type="button" class="device-pill ${isSelected ? 'active' : ''}" data-dev-id="${esc(d.id)}">
         <div class="device-pill-head">
           <span>${isAndroid ? '📱' : '💻'} ${esc(d.name)}</span>
-          <span class="dev-badge ${isAndroid ? 'android' : 'win'}">${esc(d.os)}</span>
+          <span style="display:inline-flex;gap:5px;align-items:center">
+            <span class="status-chip ${m.cls}" style="padding:1px 6px">${m.label}</span>
+            ${linkBadge}
+            <span class="dev-badge ${isAndroid ? 'android' : 'win'}">${esc(d.os)}</span>
+          </span>
         </div>
         <div class="device-pill-sub">
           <span>活跃 ${fmtDur(ov.active_ms || 0)} · ${extra}</span>

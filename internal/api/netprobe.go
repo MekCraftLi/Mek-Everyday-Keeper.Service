@@ -162,6 +162,105 @@ func (s *Server) inspectTailscalePeer(ctx context.Context, clientIP string) Tail
 	return classifyTailscalePeer(doc, clientIP)
 }
 
+type EnrichedDevice struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	OS             string `json:"os"`
+	LastSeenAt     int64  `json:"last_seen_at"`
+	Status         string `json:"status"` // "collecting", "online", "offline"
+	Collecting     bool   `json:"collecting"`
+	TailscaleOnline bool  `json:"tailscale_online"`
+	TailscaleMode  string `json:"tailscale_mode,omitempty"` // "direct", "relay", "offline", "unknown"
+	TailscaleRelay string `json:"tailscale_relay,omitempty"`
+	TailscaleIP    string `json:"tailscale_ip,omitempty"`
+	CurAddr        string `json:"cur_addr,omitempty"`
+}
+
+func matchTailscalePeerForDevice(doc *tailscaleStatusDoc, devName, devID, devOS string) *tailscalePeerNode {
+	if doc == nil {
+		return nil
+	}
+	norm := func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+	nName, nID, nOS := norm(devName), norm(devID), norm(devOS)
+
+	for _, p := range doc.Peer {
+		if p == nil {
+			continue
+		}
+		ph := norm(p.HostName)
+		pd := norm(strings.Split(p.DNSName, ".")[0])
+		if (nName != "" && (ph == nName || pd == nName)) || (nID != "" && (ph == nID || pd == nID)) {
+			return p
+		}
+	}
+	// Fallback: unique peer matching device OS (e.g. phone host name differs from Build.MODEL)
+	var osMatches []*tailscalePeerNode
+	for _, p := range doc.Peer {
+		if p != nil && nOS != "" && norm(p.OS) == nOS {
+			osMatches = append(osMatches, p)
+		}
+	}
+	if len(osMatches) == 1 {
+		return osMatches[0]
+	}
+	for _, p := range osMatches {
+		if p.Online {
+			return p
+		}
+	}
+	return nil
+}
+
+func (s *Server) enrichDevicesStatus(ctx context.Context, devices []EnrichedDevice, nowMs int64) []EnrichedDevice {
+	sock := s.tailscaledSock
+	if sock == "" {
+		sock = defaultTailscaledSock
+	}
+	doc, _ := queryTailscaleStatus(ctx, sock)
+
+	const collectingWindowMs = 3 * 60 * 1000
+	const recentWindowMs = 20 * 60 * 1000
+
+	for i := range devices {
+		d := &devices[i]
+		ageMs := nowMs - d.LastSeenAt
+		d.Collecting = d.LastSeenAt > 0 && ageMs <= collectingWindowMs
+		recent := d.LastSeenAt > 0 && ageMs <= recentWindowMs
+
+		peer := matchTailscalePeerForDevice(doc, d.Name, d.ID, d.OS)
+		if peer != nil {
+			d.TailscaleOnline = peer.Online
+			if len(peer.TailscaleIPs) > 0 {
+				d.TailscaleIP = peer.TailscaleIPs[0]
+			}
+			d.CurAddr = strings.TrimSpace(peer.CurAddr)
+			d.TailscaleRelay = strings.TrimSpace(peer.Relay)
+			switch {
+			case !peer.Online:
+				d.TailscaleMode = "offline"
+			case d.CurAddr != "":
+				d.TailscaleMode = "direct"
+			case d.TailscaleRelay != "":
+				d.TailscaleMode = "relay"
+			default:
+				d.TailscaleMode = "unknown"
+			}
+		} else {
+			d.TailscaleMode = "unknown"
+		}
+
+		switch {
+		case d.Collecting:
+			d.Status = "collecting"
+		case d.TailscaleOnline || recent:
+			d.Status = "online"
+		default:
+			d.Status = "offline"
+		}
+	}
+	return devices
+}
+
 var probePatternChunk = func() []byte {
 	buf := make([]byte, 32*1024)
 	var x uint32 = 0x12345678

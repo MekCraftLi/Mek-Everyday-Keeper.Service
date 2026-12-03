@@ -88,9 +88,19 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
 	}
+	enriched := make([]EnrichedDevice, len(devices))
+	for i, d := range devices {
+		enriched[i] = EnrichedDevice{
+			ID:         d.ID,
+			Name:       d.Name,
+			OS:         d.OS,
+			LastSeenAt: d.LastSeenAt,
+		}
+	}
+	enriched = s.enrichDevicesStatus(r.Context(), enriched, time.Now().UTC().UnixMilli())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"count":   len(devices),
-		"devices": devices,
+		"count":   len(enriched),
+		"devices": enriched,
 	})
 }
 
