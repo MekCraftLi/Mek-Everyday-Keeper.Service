@@ -52,9 +52,12 @@ export function renderTimeline(callbacks) {
             <span>双端多轨交互时间轴</span>
             <span class="subtle" style="font-weight:400;font-size:11.5px">划过或点击联动预览快照 · 鼠标拖拽可补录专注会话</span>
           </div>
-          <div class="segmented">
-            <button class="seg-btn" id="tl-btn-fit">聚焦活跃</button>
-            <button class="seg-btn" id="tl-btn-24h">全天 24h</button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button class="ghost-btn sm" id="tl-btn-add-label">${icon('plus', 13)} 添加标签时段</button>
+            <div class="segmented">
+              <button class="seg-btn" id="tl-btn-fit">聚焦活跃</button>
+              <button class="seg-btn" id="tl-btn-24h">全天 24h</button>
+            </div>
           </div>
         </div>
 
@@ -77,8 +80,8 @@ export function renderTimeline(callbacks) {
             <div class="lane-bar" id="lane-docs"></div>
           </div>
           <div class="lane-row">
-            <div class="lane-name">${icon('tag', 12)} 专注会话</div>
-            <div class="lane-bar" id="lane-sessions"></div>
+            <div class="lane-name">${icon('tag', 12)} 标签 Sessions</div>
+            <div class="lane-bar" id="lane-sessions" title="点击或拖拽标签轨，快速标注吃饭、睡觉等活动时段"></div>
           </div>
           <div class="scrub-line hidden" id="scrub-line"></div>
           <div class="drag-box hidden" id="drag-box"></div>
@@ -125,6 +128,16 @@ export function renderTimeline(callbacks) {
     store.viewEndMs = store.fullEndMs;
     paintTracks();
   };
+  const addLabelBtn = document.getElementById('tl-btn-add-label');
+  if (addLabelBtn) {
+    addLabelBtn.onclick = () => {
+      const now = Date.now();
+      const sMs = now >= store.fullStartMs && now <= store.fullEndMs
+        ? now - 30 * 60_000
+        : Math.round((store.viewStartMs + store.viewEndMs) / 2) - 15 * 60_000;
+      callbacks?.openBackfill?.(Math.max(store.fullStartMs, sMs), Math.min(store.fullEndMs, sMs + 30 * 60_000));
+    };
+  }
   const searchInput = document.getElementById('ledger-search');
   if (searchInput) {
     searchInput.oninput = e => {
@@ -195,7 +208,7 @@ function paintTracks() {
 
   for (const s of store.sessions) {
     const endMs = s.end_at || Date.now();
-    place(laneSessions, s.start_at, endMs, '#8b5cf6', s.title, `${s.title} (${s.source})\n${fmtClock(s.start_at)} – ${fmtClock(endMs)}`);
+    place(laneSessions, s.start_at, endMs, colorFor('session:' + s.title), s.title, `${s.title} (${s.source})\n${fmtClock(s.start_at)} – ${fmtClock(endMs)}`);
   }
 }
 
@@ -346,10 +359,26 @@ function bindTrackInteraction(callbacks) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (e.pointerType === 'touch') {
       inspectAt(e.clientX);
+      const sessLane = document.getElementById('lane-sessions');
+      if (sessLane && sessLane.contains(e.target)) {
+        const { ratio } = calc(e.clientX);
+        const ts = store.viewStartMs + ratio * (store.viewEndMs - store.viewStartMs);
+        callbacks?.openBackfill?.(Math.max(store.fullStartMs, ts - 15 * 60_000), Math.min(store.fullEndMs, ts + 15 * 60_000));
+      }
       return;
     }
     dragStartRatio = calc(e.clientX).ratio;
   };
+
+  const sessLaneEl = document.getElementById('lane-sessions');
+  if (sessLaneEl) {
+    sessLaneEl.onclick = e => {
+      if (dragStartRatio !== null) return;
+      const { ratio } = calc(e.clientX);
+      const ts = store.viewStartMs + ratio * (store.viewEndMs - store.viewStartMs);
+      callbacks?.openBackfill?.(Math.max(store.fullStartMs, ts - 15 * 60_000), Math.min(store.fullEndMs, ts + 15 * 60_000));
+    };
+  }
 
   const onUp = e => {
     if (dragStartRatio === null) return;

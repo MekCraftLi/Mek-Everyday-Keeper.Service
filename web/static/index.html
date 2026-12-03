@@ -224,20 +224,40 @@
     </div>
   </div>
 
-  <!-- Backfill Focus Session Modal -->
+  <!-- Backfill / Manual Activity Label Session Modal -->
   <div id="backfill-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-scrim" id="bf-close-bg"></div>
     <div class="modal-sheet modal-sm">
       <div class="modal-head">
-        <div class="modal-title"><span data-ico="tag" data-size="15"></span><span>补录专注区间</span></div>
+        <div class="modal-title"><span data-ico="tag" data-size="15"></span><span>添加时间段标签</span></div>
         <button class="icon-btn" id="bf-close"><span data-ico="x" data-size="16"></span></button>
       </div>
       <div class="modal-body-stack">
+        <div class="quick-refs" id="bf-presets">
+          <button type="button" class="ref-chip" data-title="吃饭" data-tag="life,meal">吃饭</button>
+          <button type="button" class="ref-chip" data-title="睡觉" data-tag="life,sleep">睡觉</button>
+          <button type="button" class="ref-chip" data-title="通勤" data-tag="life,commute">通勤</button>
+          <button type="button" class="ref-chip" data-title="休息" data-tag="life,rest">休息</button>
+          <button type="button" class="ref-chip" data-title="学习" data-tag="study">学习</button>
+          <button type="button" class="ref-chip" data-title="运动" data-tag="health">运动</button>
+          <button type="button" class="ref-chip" data-title="会议" data-tag="meeting">会议</button>
+          <button type="button" class="ref-chip" data-title="专注工作" data-tag="focus">专注工作</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div>
+            <label class="field-label" for="bf-start-time">开始时间</label>
+            <input id="bf-start-time" type="time" style="width:100%;margin-top:4px" />
+          </div>
+          <div>
+            <label class="field-label" for="bf-end-time">结束时间</label>
+            <input id="bf-end-time" type="time" style="width:100%;margin-top:4px" />
+          </div>
+        </div>
         <div class="pill-note" id="bf-range-label"></div>
-        <input id="bf-title" type="text" placeholder="活动名称（如：系统重构、深度阅读）" />
-        <input id="bf-project" type="text" placeholder="所属项目（可选）" />
+        <input id="bf-title" type="text" placeholder="活动名称（如：吃饭、睡觉、线下讨论）" />
+        <input id="bf-project" type="text" placeholder="所属分类 / 项目（可选）" />
         <input id="bf-tags" type="text" placeholder="标签，逗号分隔（可选）" />
-        <button id="bf-save" class="primary-btn">保存区间标签</button>
+        <button id="bf-save" class="primary-btn">保存到标签轨</button>
       </div>
     </div>
   </div>

@@ -329,9 +329,40 @@ async function renderLightbox() {
   if (url) imgEl.src = url;
 }
 
+function toHHMM(ms) {
+  const d = new Date(ms);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function parseBackfillTimes(startEl, endEl, baseDateISO) {
+  const [y, m, d] = (baseDateISO || todayISO()).split('-').map(Number);
+  const [sh, sm] = (startEl.value || '12:00').split(':').map(Number);
+  const [eh, em] = (endEl.value || '12:30').split(':').map(Number);
+  const startMs = new Date(y, m - 1, d, sh, sm, 0, 0).getTime();
+  let endMs = new Date(y, m - 1, d, eh, em, 0, 0).getTime();
+  if (endMs <= startMs) {
+    // Support overnight labels like 23:30 -> 07:30 next morning
+    endMs += 86_400_000;
+  }
+  return { startMs, endMs };
+}
+
 function openBackfillModal(startMs, endMs) {
   store.pendingBackfill = { startMs, endMs };
-  document.getElementById('bf-range-label').textContent = `${fmtClock(startMs)} – ${fmtClock(endMs)} (${fmtDur(endMs - startMs)})`;
+  const sInput = document.getElementById('bf-start-time');
+  const eInput = document.getElementById('bf-end-time');
+  const lbl = document.getElementById('bf-range-label');
+  if (sInput) sInput.value = toHHMM(startMs);
+  if (eInput) eInput.value = toHHMM(endMs);
+  const refreshLabel = () => {
+    const { startMs: s, endMs: e } = parseBackfillTimes(sInput, eInput, store.dateISO);
+    store.pendingBackfill = { startMs: s, endMs: e };
+    if (lbl) lbl.textContent = `${store.dateISO} · ${fmtClock(s)} – ${fmtClock(e)} (${fmtDur(e - s)})`;
+  };
+  if (sInput) sInput.onchange = refreshLabel;
+  if (eInput) eInput.onchange = refreshLabel;
+  refreshLabel();
   document.getElementById('backfill-modal').classList.remove('hidden');
 }
 
@@ -444,8 +475,16 @@ function init() {
   const closeBF = () => document.getElementById('backfill-modal').classList.add('hidden');
   document.getElementById('bf-close').onclick = closeBF;
   document.getElementById('bf-close-bg').onclick = closeBF;
+  document.querySelectorAll('#bf-presets .ref-chip').forEach(btn => {
+    btn.onclick = () => {
+      document.getElementById('bf-title').value = btn.dataset.title || '';
+      if (btn.dataset.tag) document.getElementById('bf-tags').value = btn.dataset.tag;
+    };
+  });
   document.getElementById('bf-save').onclick = async () => {
-    if (!store.pendingBackfill) return;
+    const sInput = document.getElementById('bf-start-time');
+    const eInput = document.getElementById('bf-end-time');
+    const { startMs, endMs } = parseBackfillTimes(sInput, eInput, store.dateISO);
     const title = document.getElementById('bf-title').value.trim();
     if (!title) return;
     const project = document.getElementById('bf-project').value.trim();
@@ -457,13 +496,14 @@ function init() {
           title,
           project,
           tags,
-          start_at: store.pendingBackfill.startMs,
-          end_at: store.pendingBackfill.endMs,
+          start_at: startMs,
+          end_at: endMs,
           source: 'web_timeline',
         }),
       });
       closeBF();
       document.getElementById('bf-title').value = '';
+      document.getElementById('bf-tags').value = '';
       loadAll();
     } catch (err) {
       showError(err.message);
