@@ -162,7 +162,9 @@ button { border-radius: 6px; padding: 6px 12px; font-size: 13px; cursor: pointer
 /* Bars & Hourly Chart */
 .bar-list { display: flex; flex-direction: column; gap: 9px; }
 .bar-item-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; gap: 8px; }
-.bar-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-item-name { display: inline-flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-icon { width: 16px; height: 16px; border-radius: 3px; object-fit: contain; flex-shrink: 0; vertical-align: middle; }
+.app-cell { display: inline-flex; align-items: center; gap: 6px; }
 .bar-track { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; }
 .bar-fill { height: 100%; border-radius: 4px; }
 

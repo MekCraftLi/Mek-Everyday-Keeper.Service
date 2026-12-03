@@ -3,6 +3,7 @@ const state = {
   blocks: [],
   sessions: [],
   assets: [],
+  appIcons: new Map(),
   imgUrlCache: new Map(),
   viewStartMs: 0,
   viewEndMs: 0,
@@ -53,6 +54,12 @@ function fmtClock(ms) {
 function fmtShortClock(ms) {
   const d = new Date(ms);
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function appIconHTML(processName) {
+  const url = state.appIcons.get(String(processName || '').toLowerCase());
+  if (!url) return `<span style="color:${colorFor(processName)}">●</span>`;
+  return `<img class="app-icon" src="${url}" alt="" />`;
 }
 
 function showError(msg) {
@@ -118,7 +125,7 @@ async function loadAll() {
   state.viewEndMs = end;
 
   try {
-    const [status, overview, tl, sumApps, sumDocs, sumHours, assetsRes, sessionsRes, journalRes, cpuRes, memRes, rxRes, txRes] =
+    const [status, overview, tl, sumApps, sumDocs, sumHours, assetsRes, sessionsRes, journalRes, iconsRes, cpuRes, memRes, rxRes, txRes] =
       await Promise.all([
         apiFetch('/api/v1/status'),
         apiFetch(`/api/v1/query/overview?from=${start}&to=${end}`),
@@ -129,11 +136,20 @@ async function loadAll() {
         apiFetch(`/api/v1/query/assets?kind=screenshot&from=${start}&to=${end}&limit=300&with_annotations=true`),
         apiFetch(`/api/v1/sessions?from=${start}&to=${end}&limit=200`),
         apiFetch(`/api/v1/journal?from=${start}&to=${end}&limit=50`),
+        apiFetch(`/api/v1/query/entities?kind=app_info&limit=200`),
         apiFetch(`/api/v1/query/metrics?metric=cpu.usage_pct&from=${start}&to=${end}&step=60s`),
         apiFetch(`/api/v1/query/metrics?metric=mem.usage_pct&from=${start}&to=${end}&step=60s`),
         apiFetch(`/api/v1/query/metrics?metric=net.rx_bps&from=${start}&to=${end}&step=60s`),
         apiFetch(`/api/v1/query/metrics?metric=net.tx_bps&from=${start}&to=${end}&step=60s`),
       ]);
+
+    state.appIcons.clear();
+    for (const ent of (iconsRes.entities || [])) {
+      const iconUrl = ent.data_json && ent.data_json.icon_data_url;
+      if (iconUrl && ent.external_key) {
+        state.appIcons.set(String(ent.external_key).toLowerCase(), iconUrl);
+      }
+    }
 
     renderStatus(status);
     renderKPIs(overview.overview || {});
@@ -335,7 +351,7 @@ function setupTimelineInteraction() {
     const metaEl = document.getElementById('preview-meta');
     metaEl.innerHTML = `
       <div><strong>时刻：</strong>${fmtClock(ts)}</div>
-      <div><strong>应用：</strong>${blk ? esc(blk.process_name) : '<span class="muted">无记录</span>'}</div>
+      <div><strong>应用：</strong><span class="app-cell">${blk ? appIconHTML(blk.process_name) + ' ' + esc(blk.process_name) : '<span class="muted">无记录</span>'}</span></div>
       <div><strong>上下文：</strong>${blk ? esc(blk.document || blk.domain || blk.sample_title || '-') : '-'}</div>
     `;
 
@@ -400,7 +416,7 @@ function renderBars(elId, buckets, maxItems) {
       return `
         <div>
           <div class="bar-item-head">
-            <span class="bar-item-name" title="${esc(b.key)}">${esc(b.key)}</span>
+            <span class="bar-item-name" title="${esc(b.key)}">${elId === 'chart-apps' ? appIconHTML(b.key) : ''}${esc(b.key)}</span>
             <span class="muted">${fmtDur(b.duration_ms)} (${pct}%)</span>
           </div>
           <div class="bar-track"><div class="bar-fill" style="width:${wPct}%;background:${col}"></div></div>
@@ -453,7 +469,7 @@ function renderTimelineTable(blocks) {
       return `
         <tr>
           <td>${fmtClock(b.start_at)} - ${fmtClock(b.end_at)}</td>
-          <td><span style="color:${colorFor(b.process_name)}">●</span> ${esc(b.process_name)}</td>
+          <td><span class="app-cell">${appIconHTML(b.process_name)} ${esc(b.process_name)}</span></td>
           <td>${esc(ctx)}</td>
           <td>${fmtDur(b.duration_ms)}</td>
           <td>${tags || '-'}</td>
