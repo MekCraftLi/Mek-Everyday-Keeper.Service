@@ -8,6 +8,7 @@ import (
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/archive"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/energy"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/events"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/rules"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
@@ -21,6 +22,7 @@ type Server struct {
 	db         *sqlite.DB
 	assetStore *assets.Store
 	archiver   *archive.Manager
+	energySvc  *energy.Service
 	thumbCache *assets.ThumbCache
 	ruleEngine *rules.Engine
 	bus        *events.Bus
@@ -85,6 +87,18 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/sessions/backfill", s.handleSessionBackfill)
 	s.mux.HandleFunc("POST /api/v1/rules/apply", s.handleApplyRules)
 	s.mux.HandleFunc("GET /api/v1/watch", s.handleWatch)
+
+	// Unified Electricity Meter & Midea AC endpoints
+	s.mux.HandleFunc("GET /api/v1/energy/overview", s.handleEnergyOverview)
+	s.mux.HandleFunc("GET /api/v1/energy/ac/detail", s.handleEnergyAcDetail)
+	s.mux.HandleFunc("POST /api/v1/energy/sample", s.handleEnergySample)
+	s.mux.HandleFunc("POST /api/v1/energy/ac/sample", s.handleEnergyAcSample)
+	s.mux.HandleFunc("POST /api/v1/energy/test-notify", s.handleEnergyTestNotify)
+	s.mux.HandleFunc("GET /api/v1/energy/config", s.handleEnergyGetConfig)
+	s.mux.HandleFunc("PUT /api/v1/energy/config", s.handleEnergyPutConfig)
+	s.mux.HandleFunc("POST /api/v1/energy/config", s.handleEnergyPutConfig)
+	s.mux.HandleFunc("GET /api/v1/energy/export.csv", s.handleEnergyExportCSV)
+	s.mux.HandleFunc("GET /api/v1/energy/ac/export.csv", s.handleEnergyAcExportCSV)
 }
 
 func (s *Server) Handler() http.Handler {

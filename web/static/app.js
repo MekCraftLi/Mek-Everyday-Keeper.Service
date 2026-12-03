@@ -169,6 +169,9 @@ async function loadAll() {
     renderMetricChart('chart-tx', 'tx-stats', txRes.buckets || [], ' KB/s', 1 / 1024, '#f59e0b');
     renderSessionsList(state.sessions);
     renderJournalList(journalRes.entries || []);
+    if (typeof window.loadEnergy === 'function') {
+      window.loadEnergy().catch(() => {});
+    }
   } catch (err) {
     showError(err.message);
   }

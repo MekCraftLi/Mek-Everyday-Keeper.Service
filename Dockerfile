@@ -10,9 +10,9 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o
  && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/cattr-migrate ./cmd/cattr-migrate
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata zstd ffmpeg \
+RUN apk add --no-cache ca-certificates tzdata zstd ffmpeg openssh-client \
  && adduser -D -u 1000 keeper \
- && mkdir -p /data/assets /data/cold \
+ && mkdir -p /data/assets /data/cold /data/energy \
  && chown -R 1000:1000 /data
 
 COPY --from=builder /out/keeper-server /usr/local/bin/keeper-server

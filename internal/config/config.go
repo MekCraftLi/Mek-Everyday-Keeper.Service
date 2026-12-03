@@ -28,6 +28,7 @@ type StorageConfig struct {
 	DBPath          string `yaml:"db_path"`
 	AssetsDir       string `yaml:"assets_dir"`
 	ColdDir         string `yaml:"cold_dir"`
+	EnergyDir       string `yaml:"energy_dir"`
 	ThumbCacheMaxMB int    `yaml:"thumb_cache_max_mb"`
 }
 
@@ -52,6 +53,7 @@ func Default() Config {
 			DBPath:          "./data/keeper.db",
 			AssetsDir:       "./data/assets",
 			ColdDir:         "./data/cold",
+			EnergyDir:       "./data/energy",
 			ThumbCacheMaxMB: 256,
 		},
 		Archive: ArchiveConfig{
@@ -88,6 +90,10 @@ func Load(path string) (Config, error) {
 		cfg.Storage.DBPath = filepath.Join(v, "keeper.db")
 		cfg.Storage.AssetsDir = filepath.Join(v, "assets")
 		cfg.Storage.ColdDir = filepath.Join(v, "cold")
+		cfg.Storage.EnergyDir = filepath.Join(v, "energy")
+	}
+	if v := os.Getenv("KEEPER_ENERGY_DIR"); v != "" {
+		cfg.Storage.EnergyDir = v
 	}
 	if v := os.Getenv("KEEPER_DB_PATH"); v != "" {
 		cfg.Storage.DBPath = v
@@ -121,6 +127,9 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.Storage.ColdDir == "" {
 		cfg.Storage.ColdDir = filepath.Join(cfg.Storage.DataDir, "cold")
+	}
+	if cfg.Storage.EnergyDir == "" {
+		cfg.Storage.EnergyDir = filepath.Join(cfg.Storage.DataDir, "energy")
 	}
 	if cfg.Server.AuthToken == "" {
 		return Config{}, errors.New("server.auth_token or KEEPER_AUTH_TOKEN must be set")

@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/client"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/energy"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/mcp"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/rules"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/version"
 	"gopkg.in/yaml.v3"
 )
@@ -85,6 +87,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdArchive(ctx, cli, args[1:], stdout)
 	case "watch":
 		err = cmdWatch(cli, args[1:], stdout)
+	case "migrate-power-meter":
+		err = cmdMigratePowerMeter(ctx, args[1:], stdout)
 	case "mcp":
 		err = mcp.ServeStdio(context.Background(), cli, os.Stdin, stdout)
 	default:
@@ -122,6 +126,7 @@ Commands:
   asset get|restore ...
   archive status|run ...
   watch [--events window,idle,session,journal,asset] [--jsonl]
+  migrate-power-meter --from <meter.db> --db <keeper.db> [--json]
   mcp
 `, version.Version)
 }
@@ -644,6 +649,33 @@ func cmdWatch(cli *client.Client, args []string, stdout io.Writer) error {
 		return err
 	}
 	return cli.StreamWatch(context.Background(), *evFilter, stdout)
+}
+
+func cmdMigratePowerMeter(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("migrate-power-meter", flag.ContinueOnError)
+	fromDB := fs.String("from", "", "source power-meter meter.db path")
+	targetDB := fs.String("db", "./data/keeper.db", "target keeper.db path")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*fromDB) == "" {
+		return errors.New("usage: keeper migrate-power-meter --from <meter.db> --db <keeper.db>")
+	}
+	db, err := sqlite.Open(*targetDB)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rep, err := energy.MigrateFromPowerMeterDB(ctx, *fromDB, db.Write())
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writePrettyJSON(stdout, rep)
+	}
+	fmt.Fprintf(stdout, "migrated meter=%d ac=%d alerts=%d\n", rep.MeterSamplesImported, rep.AcSamplesImported, rep.AlertsImported)
+	return nil
 }
 
 func applyRangeOrLast(q url.Values, from, to, last string) error {

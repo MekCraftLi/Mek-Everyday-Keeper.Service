@@ -8,11 +8,9 @@ services:
     restart: unless-stopped
     userns_mode: "keep-id"
     user: "1000:1000"
-    ports:
-      # Bind to localhost, Tailscale IP, or 0.0.0.0
-      - "${KEEPER_BIND_HOST:-127.0.0.1}:8780:8780"
+    network_mode: "host"
     environment:
-      KEEPER_LISTEN: "0.0.0.0:8780"
+      KEEPER_LISTEN: "${KEEPER_LISTEN:-0.0.0.0:8780}"
       KEEPER_DATA_DIR: "/data"
       KEEPER_AUTH_TOKEN: "${KEEPER_AUTH_TOKEN:?KEEPER_AUTH_TOKEN is required}"
       TZ: "${TZ:-Asia/Shanghai}"

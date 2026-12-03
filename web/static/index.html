@@ -31,6 +31,9 @@
         <button class="nav-item" data-tab="journal">
           <span>📝</span> 日记与专注会话
         </button>
+        <button class="nav-item" data-tab="energy">
+          <span>⚡</span> 电表与空调
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -231,6 +234,144 @@
           <div id="journal-list" class="list-stack"></div>
         </div>
       </section>
+
+      <!-- TAB 5: Electricity Meter & Midea AC -->
+      <section class="tab-panel" id="tab-energy">
+        <div class="card energy-toolbar">
+          <div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <strong style="font-size:15px">⚡ 全房通电表 & 美的空调遥测</strong>
+              <span id="en-status-pill" class="status-pill">加载中</span>
+              <span class="muted small" id="en-next-sample">下次电表采样：--</span>
+            </div>
+          </div>
+          <div class="energy-actions">
+            <div class="range-pills" id="en-range-group">
+              <button class="range-pill" data-range="6h">6h</button>
+              <button class="range-pill" data-range="24h">24h</button>
+              <button class="range-pill active" data-range="7d">7天</button>
+              <button class="range-pill" data-range="30d">30天</button>
+              <button class="range-pill" data-range="all">全部</button>
+            </div>
+            <button class="btn-primary btn-sm" id="en-btn-sample-meter">立即采电表</button>
+            <button class="btn-ghost btn-sm" id="en-btn-sample-ac">立即采空调</button>
+            <button class="btn-ghost btn-sm" id="en-btn-settings">告警与频率设置</button>
+            <button class="btn-ghost btn-sm" id="en-btn-export-meter">导出电表CSV</button>
+            <button class="btn-ghost btn-sm" id="en-btn-export-ac">导出空调CSV</button>
+          </div>
+        </div>
+
+        <div id="en-banner" class="error-banner hidden" style="margin:0"></div>
+
+        <!-- Row 1: Balance Runway / Speed Gauge / AC Thermostat -->
+        <div class="energy-bento">
+          <div class="card">
+            <div class="card-head">
+              <h2>电费余额与续航预估</h2>
+              <span class="tag-pill" id="en-price-badge">--</span>
+            </div>
+            <div class="energy-hero-row">
+              <div>
+                <div class="energy-hero-val" id="en-balance">--</div>
+                <div class="muted small" id="en-meter-time">表计上报：--</div>
+              </div>
+              <div style="text-align:right">
+                <div style="font-size:20px;font-weight:700;color:var(--green)" id="en-power">-- 度</div>
+                <div class="muted small" id="en-safe-remain">距断电余量：--</div>
+              </div>
+            </div>
+            <div class="progress-track"><div id="en-fuel-fill" class="progress-fill-accent" style="width:0%"></div></div>
+            <div class="micro-grid-3">
+              <div><div class="micro-lbl">预计可用天数</div><div class="micro-val" id="en-est-days">--</div></div>
+              <div><div class="micro-lbl">日均消耗</div><div class="micro-val" id="en-avg-daily">--</div></div>
+              <div><div class="micro-lbl">24h 消耗</div><div class="micro-val" id="en-24h-consumed">--</div></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>用电速度与全屋负荷拆解</h2>
+              <span class="status-pill" id="en-rate-pill">--</span>
+            </div>
+            <div class="gauge-box">
+              <svg id="en-rate-gauge" width="240" height="125" viewBox="0 0 240 125"></svg>
+            </div>
+            <div style="margin-top:8px">
+              <div class="bar-item-head">
+                <span class="muted small">全屋估测功率 vs 空调实时功率</span>
+                <strong id="en-load-total" class="small">--</strong>
+              </div>
+              <div class="progress-track">
+                <div id="en-load-ac" class="progress-fill-ac" style="width:0%"></div>
+                <div id="en-load-other" class="progress-fill-other" style="width:100%"></div>
+              </div>
+              <div class="bar-item-head muted small" style="margin-top:4px;margin-bottom:0">
+                <span id="en-load-ac-lbl">空调：--</span>
+                <span id="en-load-other-lbl">其他电器：--</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 id="en-ac-name">壁挂式空调 · 气候遥测</h2>
+              <span class="status-pill" id="en-ac-pill">--</span>
+            </div>
+            <div class="gauge-box">
+              <svg id="en-ac-dial" width="180" height="135" viewBox="0 0 180 135"></svg>
+            </div>
+            <div class="micro-grid-3">
+              <div><div class="micro-lbl">实时功率</div><div class="micro-val" style="color:#a855f7" id="en-ac-watts">--</div></div>
+              <div><div class="micro-lbl">室内 / 室外</div><div class="micro-val" id="en-ac-temps">--</div></div>
+              <div><div class="micro-lbl">累计 / 24h</div><div class="micro-val" style="color:var(--amber)" id="en-ac-kwh">--</div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Row 2: Meter & AC Charts -->
+        <div class="split-grid-2">
+          <div class="card">
+            <div class="card-head"><h2>剩余电费 & 电量趋势</h2><span class="muted small" id="en-chart-bal-meta"></span></div>
+            <div id="en-chart-balance" class="svg-chart"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>用电速度趋势 (度/小时)</h2><span class="muted small" id="en-chart-rate-meta"></span></div>
+            <div id="en-chart-rate" class="svg-chart"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>空调实时功率曲线 (W)</h2><span class="muted small" id="en-chart-ac-w-meta"></span></div>
+            <div id="en-chart-ac-power" class="svg-chart"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>室内 / 设定 / 室外温度曲线 (°C)</h2><span class="muted small" id="en-chart-ac-t-meta"></span></div>
+            <div id="en-chart-ac-temp" class="svg-chart"></div>
+          </div>
+        </div>
+
+        <!-- Row 3: Daily Summary & Alerts -->
+        <div class="split-grid-2">
+          <div class="card">
+            <div class="card-head"><h2>近 14 日每日消耗汇总</h2></div>
+            <div class="table-wrap" id="en-daily-table"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>最近告警通知历史</h2></div>
+            <div class="table-wrap" id="en-alerts-table"></div>
+          </div>
+        </div>
+
+        <!-- Row 4: Recent Meter & AC Samples -->
+        <div class="split-grid-2">
+          <div class="card">
+            <div class="card-head"><h2>最近电表采样明细</h2></div>
+            <div class="table-wrap" id="en-meter-table"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>最近空调采样明细</h2></div>
+            <div class="table-wrap" id="en-ac-table"></div>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 
@@ -283,6 +424,41 @@
     </div>
   </div>
 
+  <!-- Energy Settings Modal -->
+  <div id="energy-settings-modal" class="modal hidden">
+    <div class="modal-backdrop" id="en-set-close-bg"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-head">
+        <span>电表与空调采样/告警配置</span>
+        <button class="btn-ghost btn-sm" id="en-set-close">✕</button>
+      </div>
+      <div class="modal-body-col">
+        <label class="toggle-wrap"><input type="checkbox" id="en-cfg-alerts" /> <span>启用飞书异常告警</span></label>
+        <div class="form-row-2">
+          <label class="form-field">电表间隔(分钟)<input id="en-cfg-meter-min" type="number" min="5" max="1440" /></label>
+          <label class="form-field">空调间隔(秒)<input id="en-cfg-ac-sec" type="number" min="10" max="3600" /></label>
+        </div>
+        <div class="form-row-2">
+          <label class="form-field">功耗上限(度/h)<input id="en-cfg-max-pwr-rate" type="number" step="0.1" /></label>
+          <label class="form-field">消费上限(元/h)<input id="en-cfg-max-bal-rate" type="number" step="0.1" /></label>
+        </div>
+        <div class="form-row-2">
+          <label class="form-field">低余额阈值(元)<input id="en-cfg-low-bal" type="number" step="1" /></label>
+          <label class="form-field">低电量阈值(度)<input id="en-cfg-low-pwr" type="number" step="1" /></label>
+        </div>
+        <div class="form-row-2">
+          <label class="form-field">告警冷却(分钟)<input id="en-cfg-cd" type="number" min="5" /></label>
+          <label class="form-field">连续失败告警次数<input id="en-cfg-err-cnt" type="number" min="1" /></label>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
+          <button class="btn-ghost btn-sm" id="en-cfg-test-notify">测试飞书推送</button>
+          <button class="btn-primary btn-sm" id="en-cfg-save">保存设置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="/app.js"></script>
+  <script src="/energy.js"></script>
 </body>
 </html>

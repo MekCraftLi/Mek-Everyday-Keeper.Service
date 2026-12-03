@@ -14,6 +14,7 @@ import (
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/api"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/archive"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/energy"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/version"
@@ -51,6 +52,13 @@ func main() {
 		}
 		apiSrv.SetArchiver(archiver)
 	}
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+	energySvc := energy.NewService(db, cfg.Storage.EnergyDir)
+	defer energySvc.Close()
+	apiSrv.SetEnergyService(energySvc)
+	energySvc.Start(bgCtx)
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.Listen,
 		Handler:           apiSrv.Handler(),
@@ -81,6 +89,7 @@ func main() {
 		}
 	}
 
+	bgCancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(ctx); err != nil {
