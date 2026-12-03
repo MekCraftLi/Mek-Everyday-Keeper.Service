@@ -155,7 +155,7 @@ async function loadAll() {
     renderKPIs(overview.overview || {});
     state.blocks = tl.blocks || [];
     state.sessions = sessionsRes.sessions || [];
-    state.assets = (assetsRes.assets || []).slice().sort((a, b) => a.captured_at - b.captured_at);
+    state.assets = (assetsRes.assets || []).slice().sort((a, b) => b.captured_at - a.captured_at);
 
     zoomToActiveRange();
     renderBars('chart-apps', sumApps.buckets || [], 10);
@@ -495,7 +495,7 @@ function renderScreenshotsGallery(assets) {
     return;
   }
 
-  const ordered = assets.slice().reverse();
+  const ordered = assets;
   for (const a of ordered) {
     const card = document.createElement('div');
     card.className = 'shot-card';
@@ -614,6 +614,10 @@ async function openLightboxById(id) {
 async function renderLightbox() {
   const a = state.assets[state.lbIndex];
   if (!a) return;
+  const prevBtn = document.getElementById('lb-prev');
+  const nextBtn = document.getElementById('lb-next');
+  if (prevBtn) prevBtn.disabled = state.lbIndex <= 0;
+  if (nextBtn) nextBtn.disabled = state.lbIndex >= state.assets.length - 1;
   document.getElementById('lb-title').textContent = `截图 ${state.lbIndex + 1} / ${state.assets.length} · ${fmtClock(a.captured_at)}`;
   document.getElementById('lb-meta').innerHTML = `
     <div>ID: ${esc(a.id)}</div>
@@ -734,7 +738,7 @@ function initUI() {
   // Lightbox controls
   const closeLB = () => document.getElementById('lightbox').classList.add('hidden');
   document.getElementById('lb-close').onclick = closeLB;
-  document.getElementById('lb-close-bg').onclick = closeLB;
+  document.getElementById('lightbox-close-bg').onclick = closeLB;
   document.getElementById('lb-prev').onclick = () => {
     if (state.lbIndex > 0) { state.lbIndex--; renderLightbox(); }
   };
