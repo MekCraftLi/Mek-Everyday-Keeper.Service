@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/model"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestHSMArchivePointerRestoreAndShardRoundtrip(t *testing.T) {
@@ -124,5 +126,77 @@ func TestHSMArchivePointerRestoreAndShardRoundtrip(t *testing.T) {
 	restoredShardBytes, err := os.ReadFile(restoredShardPath)
 	if err != nil || !bytes.Equal(restoredShardBytes, rawShardData) {
 		t.Fatalf("shard restore byte mismatch: err=%v", err)
+	}
+}
+
+func TestTarZstdShardTransparentRestore(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sqlite.Open(filepath.Join(dir, "keeper.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	store, err := assets.NewStore(filepath.Join(dir, "assets"))
+	if err != nil {
+		t.Fatalf("new asset store: %v", err)
+	}
+	coldDir := filepath.Join(dir, "cold")
+	mgr, err := NewManager(db, store, coldDir, 30*time.Second)
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+
+	payload := []byte("simulated-webp-cold-screenshot-payload-0123456789")
+	sum := sha256.Sum256(payload)
+	shaHex := hex.EncodeToString(sum[:])
+	entryName := shaHex[:2] + "/" + shaHex[2:4] + "/" + shaHex + ".webp"
+
+	shardRel := "shards/2026-06-01.tar.zst"
+	shardAbs := filepath.Join(coldDir, filepath.FromSlash(shardRel))
+	if err := os.MkdirAll(filepath.Dir(shardAbs), 0o755); err != nil {
+		t.Fatalf("mkdir shards: %v", err)
+	}
+	f, err := os.Create(shardAbs)
+	if err != nil {
+		t.Fatalf("create shard: %v", err)
+	}
+	zw, err := zstd.NewWriter(f)
+	if err != nil {
+		t.Fatalf("zstd writer: %v", err)
+	}
+	tw := tar.NewWriter(zw)
+	if err := tw.WriteHeader(&tar.Header{Name: entryName, Mode: 0o644, Size: int64(len(payload))}); err != nil {
+		t.Fatalf("tar header: %v", err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatalf("tar write: %v", err)
+	}
+	_ = tw.Close()
+	_ = zw.Close()
+	_ = f.Close()
+
+	ctx := context.Background()
+	asset := &model.Asset{
+		ID:               "01JTARZST01",
+		Kind:             "screenshot",
+		DeviceID:         "cattr-legacy",
+		SHA256:           shaHex,
+		MimeType:         "image/webp",
+		SizeBytes:        int64(len(payload)),
+		FilePath:         entryName,
+		StorageTier:      "cold",
+		CompressionCodec: "tar.zst",
+		ArchiveURI:       "file://" + shardRel + "#" + entryName,
+		CapturedAt:       1780272000000,
+	}
+
+	resolved, err := mgr.ResolveReadablePath(ctx, asset)
+	if err != nil {
+		t.Fatalf("ResolveReadablePath tar.zst: %v", err)
+	}
+	got, err := os.ReadFile(resolved)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("restored bytes mismatch: err=%v len=%d", err, len(got))
 	}
 }

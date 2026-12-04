@@ -1,0 +1,5 @@
+data/
+.git/
+bin/
+*.bak*
+tmp/

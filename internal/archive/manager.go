@@ -1,15 +1,18 @@
 package archive
 
 import (
+	"archive/tar"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -38,16 +41,22 @@ type RunReport struct {
 	Errors          []string `json:"errors,omitempty"`
 }
 
+const defaultRestoreCacheMaxBytes int64 = 2 * 1024 * 1024 * 1024 // 2 GiB LRU cap
+
 // Manager implements HSM tiered lossless/fidelity-preserving archiving with pointer restoration.
 // Single-worker mutex enforces bounded concurrency; all external calls carry explicit timeouts.
 type Manager struct {
-	mu          sync.Mutex
-	db          *sqlite.DB
-	assetStore  *assets.Store
-	coldDir     string
-	cacheDir    string
-	taskTimeout time.Duration
-	running     bool
+	mu           sync.Mutex
+	shardLocksMu sync.Mutex
+	shardLocks   map[string]*sync.Mutex
+	db           *sqlite.DB
+	assetStore   *assets.Store
+	coldDir      string
+	cacheDir     string
+	shardsCache  string
+	cacheMaxBytes int64
+	taskTimeout  time.Duration
+	running      bool
 }
 
 func NewManager(db *sqlite.DB, assetStore *assets.Store, coldDir string, taskTimeout time.Duration) (*Manager, error) {
@@ -55,21 +64,25 @@ func NewManager(db *sqlite.DB, assetStore *assets.Store, coldDir string, taskTim
 		taskTimeout = 300 * time.Second
 	}
 	cacheDir := filepath.Join(coldDir, ".restore-cache")
+	shardsCache := filepath.Join(cacheDir, "shards")
 	if err := os.MkdirAll(filepath.Join(coldDir, "assets"), 0o755); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Join(coldDir, "db"), 0o755); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(shardsCache, 0o755); err != nil {
 		return nil, err
 	}
 	return &Manager{
-		db:          db,
-		assetStore:  assetStore,
-		coldDir:     coldDir,
-		cacheDir:    cacheDir,
-		taskTimeout: taskTimeout,
+		shardLocks:    make(map[string]*sync.Mutex),
+		db:            db,
+		assetStore:    assetStore,
+		coldDir:       coldDir,
+		cacheDir:      cacheDir,
+		shardsCache:   shardsCache,
+		cacheMaxBytes: defaultRestoreCacheMaxBytes,
+		taskTimeout:   taskTimeout,
 	}, nil
 }
 
@@ -84,14 +97,17 @@ func (m *Manager) Status(ctx context.Context) (map[string]any, error) {
 	}
 	_, hasCJXL := exec.LookPath("cjxl")
 	_, hasFFmpeg := exec.LookPath("ffmpeg")
+	_, hasBaiduPCS := exec.LookPath("BaiduPCS-Go")
 
 	return map[string]any{
 		"running":  m.running,
 		"cold_dir": m.coldDir,
 		"codecs_available": map[string]bool{
-			"zstd":   true,
-			"cjxl":   hasCJXL == nil,
-			"ffmpeg": hasFFmpeg == nil,
+			"zstd":     true,
+			"tar.zst":  true,
+			"cjxl":     hasCJXL == nil,
+			"ffmpeg":   hasFFmpeg == nil,
+			"baidupcs": hasBaiduPCS == nil,
 		},
 		"tiers":  tiers,
 		"shards": shards,
@@ -305,11 +321,26 @@ func (m *Manager) RestoreAssetToHot(ctx context.Context, a *model.Asset) error {
 }
 
 func (m *Manager) extractArchiveTo(ctx context.Context, a *model.Asset, dstPath string) error {
-	rel, ok := strings.CutPrefix(a.ArchiveURI, "file://")
-	if !ok {
+	uriNoFrag, entryName, hasFrag := strings.Cut(a.ArchiveURI, "#")
+	if hasFrag && entryName == "" {
+		return fmt.Errorf("empty shard entry fragment in archive_uri: %s", a.ArchiveURI)
+	}
+
+	var srcPath string
+	switch {
+	case strings.HasPrefix(uriNoFrag, "file://"):
+		rel := strings.TrimPrefix(uriNoFrag, "file://")
+		srcPath = filepath.Join(m.coldDir, filepath.FromSlash(rel))
+	case strings.HasPrefix(uriNoFrag, "baidupcs://"):
+		remotePath := "/" + strings.TrimLeft(strings.TrimPrefix(uriNoFrag, "baidupcs://"), "/")
+		resolved, err := m.ensureBaiduPCSShard(ctx, remotePath)
+		if err != nil {
+			return err
+		}
+		srcPath = resolved
+	default:
 		return fmt.Errorf("unsupported archive_uri scheme: %s", a.ArchiveURI)
 	}
-	srcPath := filepath.Join(m.coldDir, filepath.FromSlash(rel))
 
 	tmpDst := dstPath + ".restore.tmp"
 	defer func() { _ = os.Remove(tmpDst) }()
@@ -321,6 +352,14 @@ func (m *Manager) extractArchiveTo(ctx context.Context, a *model.Asset, dstPath 
 	switch a.CompressionCodec {
 	case "zstd":
 		if err := decompressFileZstd(srcPath, tmpDst); err != nil {
+			return err
+		}
+		verifyLossless = true
+	case "tar.zst":
+		if !hasFrag {
+			return fmt.Errorf("tar.zst archive_uri missing #entry: %s", a.ArchiveURI)
+		}
+		if err := extractTarZstdEntry(srcPath, entryName, tmpDst); err != nil {
 			return err
 		}
 		verifyLossless = true
@@ -348,7 +387,161 @@ func (m *Manager) extractArchiveTo(ctx context.Context, a *model.Asset, dstPath 
 		}
 	}
 
-	return os.Rename(tmpDst, dstPath)
+	if err := os.Rename(tmpDst, dstPath); err != nil {
+		return err
+	}
+	m.pruneCacheDir()
+	return nil
+}
+
+func (m *Manager) shardLock(key string) *sync.Mutex {
+	m.shardLocksMu.Lock()
+	defer m.shardLocksMu.Unlock()
+	mu, ok := m.shardLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		m.shardLocks[key] = mu
+	}
+	return mu
+}
+
+func (m *Manager) ensureBaiduPCSShard(ctx context.Context, remotePath string) (string, error) {
+	mu := m.shardLock(remotePath)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if err := os.MkdirAll(m.shardsCache, 0o755); err != nil {
+		return "", err
+	}
+	localShard := filepath.Join(m.shardsCache, filepath.Base(remotePath))
+	if info, err := os.Stat(localShard); err == nil && !info.IsDir() && info.Size() > 0 {
+		now := time.Now()
+		_ = os.Chtimes(localShard, now, now)
+		return localShard, nil
+	}
+
+	tmpDir, err := os.MkdirTemp(m.shardsCache, ".dl-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	dlTimeout := m.taskTimeout
+	if dlTimeout < 10*time.Minute {
+		dlTimeout = 10 * time.Minute
+	}
+	dlCtx, cancel := context.WithTimeout(ctx, dlTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(dlCtx, "BaiduPCS-Go", "download", remotePath, "--saveto", tmpDir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("BaiduPCS-Go download %s failed: %w (%s)", remotePath, err, strings.TrimSpace(string(out)))
+	}
+
+	var downloaded string
+	targetBase := filepath.Base(remotePath)
+	_ = filepath.WalkDir(tmpDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		if d.Name() == targetBase || downloaded == "" {
+			downloaded = path
+		}
+		return nil
+	})
+	if downloaded == "" {
+		return "", fmt.Errorf("BaiduPCS-Go download %s produced no file in %s", remotePath, tmpDir)
+	}
+	if err := os.Rename(downloaded, localShard); err != nil {
+		return "", err
+	}
+	return localShard, nil
+}
+
+func extractTarZstdEntry(shardPath, entryName, dstPath string) error {
+	f, err := os.Open(shardPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	zr, err := zstd.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+
+	tr := tar.NewReader(zr)
+	cleanTarget := strings.TrimPrefix(filepath.ToSlash(entryName), "./")
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		name := strings.TrimPrefix(filepath.ToSlash(hdr.Name), "./")
+		if name != cleanTarget {
+			continue
+		}
+		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(out, tr)
+		closeErr := out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	}
+	return fmt.Errorf("entry %q not found in shard %s", entryName, shardPath)
+}
+
+func (m *Manager) pruneCacheDir() {
+	if m.cacheMaxBytes <= 0 {
+		return
+	}
+	type cacheFile struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	var files []cacheFile
+	var total int64
+	_ = filepath.WalkDir(m.cacheDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") || strings.HasSuffix(d.Name(), ".restore.tmp") {
+			return nil
+		}
+		info, iErr := d.Info()
+		if iErr != nil {
+			return nil
+		}
+		files = append(files, cacheFile{path: path, size: info.Size(), modTime: info.ModTime()})
+		total += info.Size()
+		return nil
+	})
+	if total <= m.cacheMaxBytes {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool {
+		return files[i].modTime.Before(files[j].modTime)
+	})
+	for _, f := range files {
+		if total <= m.cacheMaxBytes {
+			break
+		}
+		if err := os.Remove(f.path); err == nil {
+			total -= f.size
+		}
+	}
 }
 
 // ArchiveSQLiteShard compresses a read-only historical SQLite file with zstd (-19 equivalent)

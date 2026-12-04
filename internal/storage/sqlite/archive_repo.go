@@ -130,6 +130,41 @@ func (db *DB) UpsertArchiveShard(ctx context.Context, shard model.ArchiveShard) 
 	return err
 }
 
+func (db *DB) ListAllHotAssetsBefore(ctx context.Context, cutoffMs int64) ([]model.Asset, error) {
+	rows, err := db.readDB.QueryContext(ctx, `
+		SELECT id, kind, device_id, sha256, mime_type, size_bytes, compressed_size,
+		       width, height, duration_ms, file_path, COALESCE(phash, ''),
+		       COALESCE(window_event_id, ''), storage_tier, compression_codec,
+		       COALESCE(archive_uri, ''), captured_at, COALESCE(metadata, '')
+		FROM assets
+		WHERE storage_tier = 'hot' AND captured_at <= ?
+		ORDER BY captured_at ASC
+	`, cutoffMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []model.Asset
+	for rows.Next() {
+		var a model.Asset
+		var metaStr string
+		if err := rows.Scan(
+			&a.ID, &a.Kind, &a.DeviceID, &a.SHA256, &a.MimeType, &a.SizeBytes, &a.CompressedSize,
+			&a.Width, &a.Height, &a.DurationMs, &a.FilePath, &a.Phash,
+			&a.WindowEventID, &a.StorageTier, &a.CompressionCodec,
+			&a.ArchiveURI, &a.CapturedAt, &metaStr,
+		); err != nil {
+			return nil, err
+		}
+		if metaStr != "" {
+			a.Metadata = json.RawMessage(metaStr)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 func (db *DB) ListArchiveShards(ctx context.Context) ([]model.ArchiveShard, error) {
 	rows, err := db.readDB.QueryContext(ctx, `
 		SELECT shard_id, min_ts, max_ts, compression_codec, archive_uri, sha256
