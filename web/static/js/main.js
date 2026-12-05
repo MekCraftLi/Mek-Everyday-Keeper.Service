@@ -225,7 +225,7 @@ async function loadAll() {
       apiFetch(`/api/v1/query/assets?from=${assetFrom}&to=${end}&limit=300&with_annotations=true${kindQ}${dq}`),
       apiFetch(`/api/v1/sessions?from=${start}&to=${end}&limit=200`),
       apiFetch(`/api/v1/journal?from=${start}&to=${end}&limit=50`),
-      apiFetch('/api/v1/query/entities?kind=app_info&limit=300'),
+      apiFetch('/api/v1/query/entities?kind=app_info&limit=1000'),
       isMobOnly ? emptyM : apiFetch(`/api/v1/query/metrics?metric=cpu.usage_pct&from=${start}&to=${end}&step=60s${pcDq}`),
       isMobOnly ? emptyM : apiFetch(`/api/v1/query/metrics?metric=mem.usage_pct&from=${start}&to=${end}&step=60s${pcDq}`),
       isMobOnly ? emptyM : apiFetch(`/api/v1/query/metrics?metric=net.rx_bps&from=${start}&to=${end}&step=60s${pcDq}`),

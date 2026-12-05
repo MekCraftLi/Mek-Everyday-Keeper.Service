@@ -706,8 +706,10 @@ func (db *DB) QueryLinksBidirectional(ctx context.Context, nodeType, nodeID stri
 }
 
 func (db *DB) QueryEntities(ctx context.Context, kind, q string, limit int) ([]model.Entity, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
+	if limit <= 0 {
+		limit = 200
+	} else if limit > 2000 {
+		limit = 2000
 	}
 	query := `
 		SELECT id, kind, device_id, external_key, data_hash, data_json, updated_at
