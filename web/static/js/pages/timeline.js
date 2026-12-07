@@ -1,6 +1,6 @@
 import { store, isMobileDevice, resolveApp, fetchImageURL, deviceById } from '../api.js';
 import { icon } from '../icons.js';
-import { esc, fmtDur, fmtClock, fmtShortClock, colorFor } from '../utils.js';
+import { esc, fmtDur, fmtDurShort, fmtClock, fmtShortClock, colorFor } from '../utils.js';
 
 let ledgerQuery = '';
 let dragStartRatio = null;
@@ -171,19 +171,24 @@ function paintTracks() {
   const laneSessions = document.getElementById('lane-sessions');
   [laneUsage, laneDesktop, laneMobile, laneDocs, laneSessions].forEach(el => { if (el) el.innerHTML = ''; });
 
-  const place = (lane, sMs, eMs, bg, label, tooltip) => {
+  const place = (lane, sMs, eMs, bg, label, tooltip, longLabel = null) => {
     if (!lane) return;
     const cs = Math.max(vStart, sMs);
     const ce = Math.min(vEnd, eMs);
     if (ce <= cs) return;
     const leftPct = ((cs - vStart) / span) * 100;
     const widthPct = Math.max(0.32, ((ce - cs) / span) * 100);
+    const segPx = (widthPct / 100) * (lane.clientWidth || 720);
     const el = document.createElement('div');
     el.className = 'tl-seg';
     el.style.left = `${leftPct}%`;
     el.style.width = `${widthPct}%`;
     el.style.background = bg;
-    if (widthPct > 2.4) el.textContent = label;
+    if (longLabel && segPx >= 78) {
+      el.textContent = longLabel;
+    } else if (widthPct > 2.4 || segPx >= 28) {
+      el.textContent = label;
+    }
     el.title = tooltip;
     lane.appendChild(el);
   };
@@ -208,7 +213,17 @@ function paintTracks() {
 
   for (const s of store.sessions) {
     const endMs = s.end_at || Date.now();
-    place(laneSessions, s.start_at, endMs, colorFor('session:' + s.title), s.title, `${s.title} (${s.source})\n${fmtClock(s.start_at)} – ${fmtClock(endMs)}`);
+    const durStr = fmtDurShort(Math.max(0, endMs - s.start_at));
+    const longLabel = `${s.title} · ${durStr}`;
+    place(
+      laneSessions,
+      s.start_at,
+      endMs,
+      colorFor('session:' + s.title),
+      s.title,
+      `${s.title} (${s.source}) · ${durStr}\n${fmtClock(s.start_at)} – ${fmtClock(endMs)}`,
+      longLabel,
+    );
   }
 }
 
