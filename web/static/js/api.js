@@ -18,6 +18,7 @@ export const store = {
   ambientEnergy: null,
   blocks: [],
   sessions: [],
+  sessions24h: [],
   journal: [],
   assets: [],
   metrics: {

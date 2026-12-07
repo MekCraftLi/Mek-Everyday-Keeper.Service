@@ -88,3 +88,29 @@ export function rangeFromISO(iso, mode) {
 export function tzOffsetMin() {
   return -new Date().getTimezoneOffset();
 }
+
+const SLEEP_SESSION_RE = /睡觉|睡眠|午睡|小憩|sleep|nap/i;
+
+export function computeSleep24h(sessions, nowMs = Date.now()) {
+  const winStart = nowMs - 24 * 3600 * 1000;
+  const raw = [];
+  for (const s of (sessions || [])) {
+    const text = `${s.title || ''} ${s.project || ''} ${s.note || ''}`;
+    if (!SLEEP_SESSION_RE.test(text)) continue;
+    const st = Math.max(winStart, Number(s.start_at || 0));
+    const en = Math.min(nowMs, Number(s.end_at || nowMs));
+    if (en > st) raw.push({ start: st, end: en, title: s.title || '睡觉' });
+  }
+  raw.sort((a, b) => a.start - b.start);
+  const merged = [];
+  for (const seg of raw) {
+    const last = merged[merged.length - 1];
+    if (last && seg.start <= last.end) {
+      if (seg.end > last.end) last.end = seg.end;
+    } else {
+      merged.push({ ...seg });
+    }
+  }
+  const totalMs = merged.reduce((acc, seg) => acc + (seg.end - seg.start), 0);
+  return { totalMs, segments: merged };
+}

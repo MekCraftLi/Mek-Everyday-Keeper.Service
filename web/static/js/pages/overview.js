@@ -1,6 +1,6 @@
 import { store, deviceById } from '../api.js';
 import { icon } from '../icons.js';
-import { esc, fmtDur, fmtShortClock, fmtRelative, colorFor } from '../utils.js';
+import { esc, fmtDur, fmtDurShort, fmtShortClock, fmtRelative, colorFor, computeSleep24h } from '../utils.js';
 import { renderHourlyDualChart, renderDailyTrendChart, renderCategoryDonut } from '../charts.js';
 
 let rhythmChartMode = 'hourly'; // 'hourly' | 'trend'
@@ -85,6 +85,21 @@ export function renderOverview(callbacks) {
       </div>
     `;
   });
+
+  const sleep24 = computeSleep24h(store.sessions24h);
+  const sleepSegsStr = sleep24.segments.length
+    ? sleep24.segments.map(s => `${fmtShortClock(s.start)}–${fmtShortClock(s.end)}`).join(' · ')
+    : '最近 24 小时暂无睡眠标注';
+  ambientCells.push(`
+    <div class="ambient-cell">
+      <div class="ambient-head">
+        <span style="display:inline-flex;align-items:center;gap:6px">${icon('moon', 14)} <strong>近 24 小时睡眠</strong></span>
+        <button class="text-btn" id="btn-jump-sleep-tl" style="padding:0;font-size:11px">时间轴标注</button>
+      </div>
+      <div class="ambient-main num">${sleep24.totalMs > 0 ? fmtDurShort(sleep24.totalMs) : '0m'}</div>
+      <div class="ambient-foot num" title="${esc(sleepSegsStr)}">${esc(sleepSegsStr)}</div>
+    </div>
+  `);
 
   if (store.ambientEnergy) {
     const ac = store.ambientEnergy.ac || {};
@@ -226,6 +241,9 @@ export function renderOverview(callbacks) {
 
   const enBtn = document.getElementById('btn-jump-energy');
   if (enBtn) enBtn.onclick = () => callbacks?.switchTab?.('energy');
+
+  const sleepTlBtn = document.getElementById('btn-jump-sleep-tl');
+  if (sleepTlBtn) sleepTlBtn.onclick = () => callbacks?.switchTab?.('timeline');
 
   // Render ECharts cleanly after DOM mount
   requestAnimationFrame(() => {

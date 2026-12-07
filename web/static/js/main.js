@@ -1,6 +1,6 @@
 import { store, apiFetch, fetchImageURL, deviceById, isMobileDevice } from './api.js';
 import { icon } from './icons.js';
-import { esc, todayISO, shiftISO, rangeFromISO, tzOffsetMin, fmtDur, fmtClock, fmtBytes } from './utils.js';
+import { esc, todayISO, shiftISO, rangeFromISO, tzOffsetMin, fmtDur, fmtDurShort, fmtClock, fmtShortClock, fmtBytes, computeSleep24h } from './utils.js';
 import { resizeAllCharts } from './charts.js';
 import { renderOverview } from './pages/overview.js';
 import { renderTimeline, zoomTimelineToActive } from './pages/timeline.js';
@@ -92,6 +92,17 @@ function renderPresenceHeader() {
   if (sumEl) sumEl.textContent = summary;
 
   if (devsEl) {
+    const sleep24 = computeSleep24h(store.sessions24h);
+    const sleepSegsTxt = sleep24.segments.length
+      ? sleep24.segments.map(s => `${fmtShortClock(s.start)}–${fmtShortClock(s.end)}`).join(', ')
+      : '近24小时暂无睡眠标注，点击前往时间轴添加';
+    const sleepChipHTML = `
+      <button type="button" class="dev-chip" id="sleep-24h-chip" title="${esc(sleepSegsTxt)}">
+        ${icon('moon', 12)}
+        <span>近24h睡眠</span>
+        <span class="subtle num">${sleep24.totalMs > 0 ? fmtDurShort(sleep24.totalMs) : '暂无'}</span>
+      </button>
+    `;
     devsEl.innerHTML = store.devices.map(d => {
       const isMob = d.os === 'android';
       const act = d.activity_state || 'offline';
@@ -106,10 +117,12 @@ function renderPresenceHeader() {
           <span class="subtle">${shortState}</span>
         </button>
       `;
-    }).join('');
-    devsEl.querySelectorAll('.dev-chip').forEach(btn => {
+    }).join('') + sleepChipHTML;
+    devsEl.querySelectorAll('.dev-chip[data-dev]').forEach(btn => {
       btn.onclick = () => selectDevice(store.deviceId === btn.dataset.dev ? '' : btn.dataset.dev);
     });
+    const sleepChip = document.getElementById('sleep-24h-chip');
+    if (sleepChip) sleepChip.onclick = () => switchTab('timeline');
   }
 
   // Update segmented device selector in top right
@@ -199,6 +212,8 @@ async function loadAll() {
     const mobDq = mobDev && !store.deviceId ? `&device_id=${encodeURIComponent(mobDev.id)}` : dq;
 
     const assetFrom = store.assetScope === '30d' ? Math.max(0, end - 30 * 86400 * 1000) : start;
+    const now24End = Date.now();
+    const now24Start = now24End - 24 * 3600 * 1000;
     const kindQ = store.assetKind ? `&kind=${encodeURIComponent(store.assetKind)}` : '';
     const emptyM = Promise.resolve({ buckets: [] });
 
@@ -207,6 +222,7 @@ async function loadAll() {
       tlRes,
       assetsRes,
       sessionsRes,
+      sessions24hRes,
       journalRes,
       iconsRes,
       cpuRes,
@@ -224,6 +240,7 @@ async function loadAll() {
       apiFetch(`/api/v1/query/timeline?from=${start}&to=${end}&merge_gap_sec=60&min_duration_sec=1${dq}`),
       apiFetch(`/api/v1/query/assets?from=${assetFrom}&to=${end}&limit=300&with_annotations=true${kindQ}${dq}`),
       apiFetch(`/api/v1/sessions?from=${start}&to=${end}&limit=200`),
+      apiFetch(`/api/v1/sessions?from=${now24Start}&to=${now24End}&limit=200`),
       apiFetch(`/api/v1/journal?from=${start}&to=${end}&limit=50`),
       apiFetch('/api/v1/query/entities?kind=app_info&limit=1000'),
       isMobOnly ? emptyM : apiFetch(`/api/v1/query/metrics?metric=cpu.usage_pct&from=${start}&to=${end}&step=60s${pcDq}`),
@@ -244,6 +261,7 @@ async function loadAll() {
     store.blocks = tlRes.blocks || [];
     store.assets = (assetsRes.assets || []).slice().sort((a, b) => b.captured_at - a.captured_at);
     store.sessions = sessionsRes.sessions || [];
+    store.sessions24h = sessions24hRes.sessions || [];
     store.journal = journalRes.entries || [];
     store.metrics = {
       cpu: cpuRes.buckets || [],
