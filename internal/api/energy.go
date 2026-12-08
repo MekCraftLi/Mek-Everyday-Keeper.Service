@@ -32,7 +32,7 @@ func (s *Server) handleEnergyOverview(w http.ResponseWriter, r *http.Request) {
 	recentSamples, _ := energy.QueryMeterSamples(r.Context(), s.db.Read(), rangeKey, 40)
 	acSamples, _ := energy.QueryAcSamples(r.Context(), s.db.Read(), rangeKey, 0, 450)
 	recentAcSamples, _ := energy.QueryAcSamples(r.Context(), s.db.Read(), rangeKey, 40, 0)
-	daily, _ := energy.ComputeDailySummary(r.Context(), s.db.Read(), 14, now.Unix())
+	daily, _ := energy.ComputeDailySummary(r.Context(), s.db.Read(), 30, now.Unix())
 	alerts, _ := energy.QueryRecentAlerts(r.Context(), s.db.Read(), 30)
 
 	writeJSON(w, http.StatusOK, map[string]any{

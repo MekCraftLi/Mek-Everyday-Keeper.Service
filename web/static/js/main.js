@@ -7,6 +7,7 @@ import { renderTimeline, zoomTimelineToActive } from './pages/timeline.js';
 import { renderGallery } from './pages/gallery.js';
 import { renderTelemetry } from './pages/telemetry.js';
 import { renderJournal } from './pages/journal.js';
+import { renderEnergy } from './pages/energy.js';
 
 function hydrateIcons(scope = document) {
   scope.querySelectorAll('[data-ico]').forEach(el => {
@@ -172,6 +173,9 @@ function renderCurrentTab() {
       break;
     case 'journal':
       renderJournal(pageCallbacks);
+      break;
+    case 'energy':
+      renderEnergy(pageCallbacks);
       break;
     default:
       break;
@@ -535,22 +539,6 @@ function init() {
     if (e.key === 'ArrowLeft' && store.lbIndex > 0) { store.lbIndex--; renderLightbox(); }
     if (e.key === 'ArrowRight' && store.lbIndex < store.assets.length - 1) { store.lbIndex++; renderLightbox(); }
   });
-
-  // Energy cockpit switch
-  const btnEHome = document.getElementById('btn-energy-home');
-  const btnEAc = document.getElementById('btn-energy-ac');
-  const eFrame = document.getElementById('energy-frame');
-  const ePop = document.getElementById('btn-energy-popout');
-  if (btnEHome && btnEAc && eFrame) {
-    const sw = (path, isAc) => {
-      eFrame.src = path;
-      if (ePop) ePop.href = path;
-      btnEHome.classList.toggle('active', !isAc);
-      btnEAc.classList.toggle('active', isAc);
-    };
-    btnEHome.onclick = () => sw('/energy/', false);
-    btnEAc.onclick = () => sw('/energy/ac', true);
-  }
 
   switchTab(store.tab);
   if (store.token) {

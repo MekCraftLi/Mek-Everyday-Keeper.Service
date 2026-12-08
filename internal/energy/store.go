@@ -734,6 +734,7 @@ func ComputeDashboardStats(ctx context.Context, cfg AppConfig, readDB *sql.DB, n
 
 	agg24h := aggregateMeterWindow(ctx, readDB, nowTS-86400)
 	agg7d := aggregateMeterWindow(ctx, readDB, nowTS-7*86400)
+	agg30d := aggregateMeterWindow(ctx, readDB, nowTS-30*86400)
 
 	var latestRateAt *string
 	var latestBR, latestPR *float64
@@ -774,6 +775,15 @@ func ComputeDashboardStats(ctx context.Context, cfg AppConfig, readDB *sql.DB, n
 	if avgPwrDay == nil {
 		avgPwrDay = dayRate(agg24h.pwrSum, agg24h.pwrSec)
 	}
+	avg30dBalDay := dayRate(agg30d.balSum, agg30d.balSec)
+	if avg30dBalDay == nil {
+		avg30dBalDay = avgBalDay
+	}
+	avg30dPwrDay := dayRate(agg30d.pwrSum, agg30d.pwrSec)
+	if avg30dPwrDay == nil {
+		avg30dPwrDay = avgPwrDay
+	}
+	avg30dDaysCovered := roundFloat(float64(agg30d.balSec)/86400.0, 1)
 
 	var estDays *float64
 	if curBal != nil && avgBalDay != nil && *curBal > 0 && *avgBalDay > 0.01 {
@@ -841,8 +851,13 @@ func ComputeDashboardStats(ctx context.Context, cfg AppConfig, readDB *sql.DB, n
 		"consumed_24h_power":   optSum(agg24h.pwrSum, agg24h.pwrSec),
 		"peak_24h_balance_rate": roundOpt(agg24h.peakBR, 3),
 		"peak_24h_power_rate":   roundOpt(agg24h.peakPR, 3),
-		"avg_daily_balance":    avgBalDay,
-		"avg_daily_power":      avgPwrDay,
+		"avg_daily_balance":     avgBalDay,
+		"avg_daily_power":       avgPwrDay,
+		"avg_30d_daily_balance": avg30dBalDay,
+		"avg_30d_daily_power":   avg30dPwrDay,
+		"consumed_30d_balance":  optSum(agg30d.balSum, agg30d.balSec),
+		"consumed_30d_power":    optSum(agg30d.pwrSum, agg30d.pwrSec),
+		"avg_30d_days_covered":  avg30dDaysCovered,
 		"estimated_days_left":  estDays,
 		"next_sample_at":       nextSlot.Format("2006-01-02T15:04:05-07:00"),
 		"next_sample_ts":       nextSlot.Unix(),

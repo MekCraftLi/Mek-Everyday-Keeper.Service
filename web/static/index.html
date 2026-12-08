@@ -147,22 +147,9 @@
         <div id="journal-root" class="journal-layout"></div>
       </main>
 
-      <!-- TAB 6: Energy & Climate (Original Cockpit Preserved) -->
-      <main class="view view-energy" id="view-energy">
-        <div class="energy-toolbar">
-          <div class="segmented">
-            <button class="seg-btn active" id="btn-energy-home">
-              <span data-ico="zap" data-size="13"></span> 总览驾驶舱
-            </button>
-            <button class="seg-btn" id="btn-energy-ac">
-              <span data-ico="snowflake" data-size="13"></span> 美的空调详览
-            </button>
-          </div>
-          <a class="ghost-btn sm" id="btn-energy-popout" href="/energy/" target="_blank" rel="noopener">
-            <span data-ico="external-link" data-size="13"></span> 独立打开
-          </a>
-        </div>
-        <iframe id="energy-frame" class="energy-frame" src="/energy/" title="电表与空调驾驶舱"></iframe>
+      <!-- TAB 6: Energy & Climate (Integrated Native View) -->
+      <main class="view" id="view-energy">
+        <div id="energy-root" class="energy-layout"></div>
       </main>
     </div>
   </div>

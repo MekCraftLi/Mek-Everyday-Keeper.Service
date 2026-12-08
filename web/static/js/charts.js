@@ -303,3 +303,231 @@ export function renderTimeSeriesChart(elId, seriesConfigs, opts = {}) {
     series,
   }, true);
 }
+
+export function renderEnergyDailyChart(elId, dailyRows, avg30dCost) {
+  const chart = getChart(elId);
+  if (!chart) return;
+  const tc = themeColors();
+  const rows = (dailyRows || []).slice();
+  const labels = rows.map(r => String(r.date || '').slice(5));
+  const costs = rows.map(r => Number((r.balance_consumed || 0).toFixed(2)));
+  const kwhs = rows.map(r => Number((r.power_consumed || 0).toFixed(2)));
+  const markLine = avg30dCost != null && avg30dCost > 0
+    ? {
+        symbol: 'none',
+        lineStyle: { color: '#f59e0b', type: 'dashed', width: 1.5 },
+        label: {
+          color: '#f59e0b',
+          fontSize: 10,
+          formatter: `30日均 ¥${Number(avg30dCost).toFixed(2)}`,
+        },
+        data: [{ yAxis: Number(avg30dCost) }],
+      }
+    : undefined;
+
+  chart.setOption({
+    animationDuration: 350,
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: tc.tooltipBg,
+      borderColor: tc.tooltipBorder,
+      textStyle: { color: tc.textStrong, fontSize: 12 },
+      formatter: params => {
+        const idx = params[0]?.dataIndex ?? 0;
+        const r = rows[idx];
+        if (!r) return '';
+        return `<strong>${r.date}</strong><br/>电费：¥${Number(r.balance_consumed || 0).toFixed(2)}<br/>用电：${Number(r.power_consumed || 0).toFixed(2)} kWh`;
+      },
+    },
+    legend: {
+      right: 8,
+      top: 0,
+      textStyle: { color: tc.text, fontSize: 11 },
+      itemWidth: 10,
+      itemHeight: 6,
+    },
+    grid: { left: 46, right: 44, top: 28, bottom: 26 },
+    xAxis: {
+      type: 'category',
+      data: labels,
+      axisLine: { lineStyle: { color: tc.grid } },
+      axisTick: { show: false },
+      axisLabel: { color: tc.text, fontSize: 10 },
+    },
+    yAxis: [
+      {
+        type: 'value',
+        splitLine: { lineStyle: { color: tc.grid } },
+        axisLabel: { color: tc.text, fontSize: 10, formatter: '¥{value}' },
+      },
+      {
+        type: 'value',
+        splitLine: { show: false },
+        axisLabel: { color: tc.text, fontSize: 10, formatter: '{value}度' },
+      },
+    ],
+    series: [
+      {
+        name: '日电费 (¥)',
+        type: 'bar',
+        yAxisIndex: 0,
+        data: costs,
+        barMaxWidth: 18,
+        itemStyle: { color: '#6366f1', borderRadius: [4, 4, 0, 0] },
+        markLine,
+      },
+      {
+        name: '日用电 (kWh)',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: true,
+        showSymbol: false,
+        data: kwhs,
+        lineStyle: { color: '#10b981', width: 2 },
+        itemStyle: { color: '#10b981' },
+      },
+    ],
+  }, true);
+}
+
+export function renderEnergyMeterChart(elId, samples) {
+  const chart = getChart(elId);
+  if (!chart) return;
+  const tc = themeColors();
+  const okRows = (samples || []).filter(s => s.ok && (s.balance != null || s.power != null));
+  const labels = okRows.map(s => {
+    const d = new Date((s.ts || 0) * 1000);
+    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${fmtShortClock(d.getTime())}`;
+  });
+  chart.setOption({
+    animationDuration: 300,
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: tc.tooltipBg,
+      borderColor: tc.tooltipBorder,
+      textStyle: { color: tc.textStrong, fontSize: 12 },
+    },
+    legend: { right: 8, top: 0, textStyle: { color: tc.text, fontSize: 11 }, itemWidth: 10, itemHeight: 6 },
+    grid: { left: 46, right: 44, top: 28, bottom: 26 },
+    xAxis: {
+      type: 'category',
+      data: labels,
+      axisLine: { lineStyle: { color: tc.grid } },
+      axisTick: { show: false },
+      axisLabel: { color: tc.text, fontSize: 10 },
+    },
+    yAxis: [
+      {
+        type: 'value',
+        scale: true,
+        splitLine: { lineStyle: { color: tc.grid } },
+        axisLabel: { color: tc.text, fontSize: 10, formatter: '¥{value}' },
+      },
+      {
+        type: 'value',
+        scale: true,
+        splitLine: { show: false },
+        axisLabel: { color: tc.text, fontSize: 10, formatter: '{value}度' },
+      },
+    ],
+    series: [
+      {
+        name: '余额 (¥)',
+        type: 'line',
+        yAxisIndex: 0,
+        smooth: true,
+        showSymbol: false,
+        data: okRows.map(s => s.balance),
+        lineStyle: { color: '#f59e0b', width: 2 },
+        itemStyle: { color: '#f59e0b' },
+        areaStyle: { color: 'rgba(245,158,11,0.12)' },
+      },
+      {
+        name: '余电 (kWh)',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: true,
+        showSymbol: false,
+        data: okRows.map(s => s.power),
+        lineStyle: { color: '#06b6d4', width: 2 },
+        itemStyle: { color: '#06b6d4' },
+      },
+    ],
+  }, true);
+}
+
+export function renderEnergyAcChart(elId, acSamples) {
+  const chart = getChart(elId);
+  if (!chart) return;
+  const tc = themeColors();
+  const okRows = (acSamples || []).filter(s => s.ok);
+  const labels = okRows.map(s => {
+    const d = new Date((s.ts || 0) * 1000);
+    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${fmtShortClock(d.getTime())}`;
+  });
+  chart.setOption({
+    animationDuration: 300,
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: tc.tooltipBg,
+      borderColor: tc.tooltipBorder,
+      textStyle: { color: tc.textStrong, fontSize: 12 },
+    },
+    legend: { right: 8, top: 0, textStyle: { color: tc.text, fontSize: 11 }, itemWidth: 10, itemHeight: 6 },
+    grid: { left: 48, right: 44, top: 28, bottom: 26 },
+    xAxis: {
+      type: 'category',
+      data: labels,
+      axisLine: { lineStyle: { color: tc.grid } },
+      axisTick: { show: false },
+      axisLabel: { color: tc.text, fontSize: 10 },
+    },
+    yAxis: [
+      {
+        type: 'value',
+        min: 0,
+        splitLine: { lineStyle: { color: tc.grid } },
+        axisLabel: { color: tc.text, fontSize: 10, formatter: '{value}W' },
+      },
+      {
+        type: 'value',
+        scale: true,
+        splitLine: { show: false },
+        axisLabel: { color: tc.text, fontSize: 10, formatter: '{value}°C' },
+      },
+    ],
+    series: [
+      {
+        name: '功率 (W)',
+        type: 'line',
+        yAxisIndex: 0,
+        smooth: true,
+        showSymbol: false,
+        data: okRows.map(s => s.realtime_power_w),
+        lineStyle: { color: '#6366f1', width: 2 },
+        itemStyle: { color: '#6366f1' },
+        areaStyle: { color: 'rgba(99,102,241,0.14)' },
+      },
+      {
+        name: '室内温度',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: true,
+        showSymbol: false,
+        data: okRows.map(s => s.indoor_temp),
+        lineStyle: { color: '#10b981', width: 2 },
+        itemStyle: { color: '#10b981' },
+      },
+      {
+        name: '室外温度',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: true,
+        showSymbol: false,
+        data: okRows.map(s => s.outdoor_temp),
+        lineStyle: { color: '#06b6d4', width: 1.5, type: 'dashed' },
+        itemStyle: { color: '#06b6d4' },
+      },
+    ],
+  }, true);
+}

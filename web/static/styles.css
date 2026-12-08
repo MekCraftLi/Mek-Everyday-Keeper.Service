@@ -803,23 +803,44 @@ table.ledger tr:hover td { background: var(--surface-2); }
 .jrn-img-card figcaption { font-size: 11px; color: var(--text-3); }
 
 /* ============================================================================
-   PAGE 6: ENERGY COCKPIT
+   PAGE 6: ENERGY COCKPIT (Native Integrated)
    ============================================================================ */
+.energy-layout { display: flex; flex-direction: column; gap: 18px; }
 .energy-toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  margin-bottom: 12px;
   flex-wrap: wrap;
 }
-.energy-frame {
-  width: 100%;
-  height: calc(100dvh - 135px);
-  min-height: 540px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: #070b14;
+.energy-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px;
+}
+.energy-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 15px 16px;
+}
+.energy-kpi-highlight {
+  border-color: rgba(99, 102, 241, 0.45);
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.08), transparent 65%), var(--surface);
+}
+.energy-kpi-val {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+.energy-charts-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+@media (max-width: 960px) {
+  .energy-charts-split { grid-template-columns: 1fr; }
 }
 
 /* ============================================================================

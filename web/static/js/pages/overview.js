@@ -104,19 +104,22 @@ export function renderOverview(callbacks) {
   if (store.ambientEnergy) {
     const ac = store.ambientEnergy.ac || {};
     const m = store.ambientEnergy.meter || {};
-    const indoor = ac.latest_indoor_temp != null ? `${Number(ac.latest_indoor_temp).toFixed(1)}°C` : '--';
-    const outdoor = ac.latest_outdoor_temp != null ? `${Number(ac.latest_outdoor_temp).toFixed(1)}°C` : '--';
-    const acW = ac.latest_power_w != null ? `${Math.round(ac.latest_power_w)} W` : '--';
-    const remKwh = m.latest_kwh != null ? `${Number(m.latest_kwh).toFixed(1)} kWh` : '--';
-    const bal = m.latest_balance != null ? `¥${Number(m.latest_balance).toFixed(1)}` : '';
+    const indoor = ac.indoor_temp != null ? `${Number(ac.indoor_temp).toFixed(1)}°C` : '--';
+    const outdoor = ac.outdoor_temp != null ? `${Number(ac.outdoor_temp).toFixed(1)}°C` : '--';
+    const acW = ac.realtime_power_w != null ? `${Math.round(ac.realtime_power_w)}W` : '--';
+    const acMode = ac.power_on ? `${ac.mode_name || '运行'} ${acW}` : '关机';
+    const remKwh = m.current_power != null ? `${Number(m.current_power).toFixed(1)} kWh` : '--';
+    const bal = m.current_balance != null ? `¥${Number(m.current_balance).toFixed(2)}` : '--';
+    const avg30 = m.avg_30d_daily_balance != null ? `¥${Number(m.avg_30d_daily_balance).toFixed(2)}/天` : '--';
+    const estDays = m.estimated_days_left != null ? `约 ${Number(m.estimated_days_left).toFixed(1)} 天` : '';
     ambientCells.push(`
       <div class="ambient-cell">
         <div class="ambient-head">
-          <span style="display:inline-flex;align-items:center;gap:6px">${icon('thermometer', 14)} <strong>室内环境与能源</strong></span>
-          <button class="text-btn" id="btn-jump-energy" style="padding:0;font-size:11px">查看驾驶舱</button>
+          <span style="display:inline-flex;align-items:center;gap:6px">${icon('zap', 14)} <strong>电表与空调</strong></span>
+          <button class="text-btn" id="btn-jump-energy" style="padding:0;font-size:11px">详情看板</button>
         </div>
-        <div class="ambient-main num">室内 ${indoor} · 空调 ${acW} · 余电 ${remKwh}</div>
-        <div class="ambient-foot num">室外 ${outdoor}${bal ? ' · 账户余额 ' + bal : ''}</div>
+        <div class="ambient-main num">余额 ${bal} · 30日均 ${avg30}</div>
+        <div class="ambient-foot num">余电 ${remKwh}${estDays ? ' (' + estDays + ')' : ''} · 室内 ${indoor} / 室外 ${outdoor} · 空调 ${acMode}</div>
       </div>
     `);
   }
