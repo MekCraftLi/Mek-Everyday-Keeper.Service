@@ -483,6 +483,25 @@ func (s *Server) handleSessionBackfill(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"session": created})
 }
 
+func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	sessionID := strings.TrimSpace(r.PathValue("id"))
+	if sessionID == "" {
+		writeError(w, http.StatusBadRequest, "missing_id", "session id is required")
+		return
+	}
+	deleted, err := s.db.DeleteSession(r.Context(), sessionID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "delete_failed", err.Error())
+		return
+	}
+	if !deleted {
+		writeError(w, http.StatusNotFound, "not_found", "session not found")
+		return
+	}
+	s.bus.Publish("session", map[string]any{"action": "delete", "id": sessionID})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": sessionID})
+}
+
 type applyRulesRequest struct {
 	From   int64        `json:"from"`
 	To     int64        `json:"to"`

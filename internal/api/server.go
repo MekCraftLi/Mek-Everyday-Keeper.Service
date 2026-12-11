@@ -90,6 +90,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/sessions/start", s.handleSessionStart)
 	s.mux.HandleFunc("POST /api/v1/sessions/stop", s.handleSessionStop)
 	s.mux.HandleFunc("POST /api/v1/sessions/backfill", s.handleSessionBackfill)
+	s.mux.HandleFunc("DELETE /api/v1/sessions/{id}", s.handleDeleteSession)
 	s.mux.HandleFunc("POST /api/v1/rules/apply", s.handleApplyRules)
 	s.mux.HandleFunc("GET /api/v1/watch", s.handleWatch)
 

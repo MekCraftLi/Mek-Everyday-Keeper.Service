@@ -4,6 +4,8 @@ import { esc, fmtDur, fmtDurShort, fmtClock, fmtShortClock, colorFor } from '../
 
 let ledgerQuery = '';
 let dragStartRatio = null;
+let lastDragAt = 0;
+let activeCallbacks = null;
 
 export function zoomTimelineToActive() {
   if (!store.blocks.length && !store.assets.length) {
@@ -34,6 +36,7 @@ export function zoomTimelineToActive() {
 }
 
 export function renderTimeline(callbacks) {
+  activeCallbacks = callbacks;
   const root = document.getElementById('timeline-root');
   if (!root) return;
 
@@ -171,13 +174,9 @@ function paintTracks() {
   const laneSessions = document.getElementById('lane-sessions');
   [laneUsage, laneDesktop, laneMobile, laneDocs, laneSessions].forEach(el => { if (el) el.innerHTML = ''; });
 
-  const place = (lane, sMs, eMs, bg, label, tooltip, longLabel = null) => {
-    if (!lane) return;
-    const cs = Math.max(vStart, sMs);
-    const ce = Math.min(vEnd, eMs);
-    if (ce <= cs) return;
+  const renderSeg = (lane, cs, ce, bg, label, tooltip, longLabel = null) => {
     const leftPct = ((cs - vStart) / span) * 100;
-    const widthPct = Math.max(0.32, ((ce - cs) / span) * 100);
+    const widthPct = ((ce - cs) / span) * 100;
     const segPx = (widthPct / 100) * (lane.clientWidth || 720);
     const el = document.createElement('div');
     el.className = 'tl-seg';
@@ -185,45 +184,153 @@ function paintTracks() {
     el.style.width = `${widthPct}%`;
     el.style.background = bg;
     if (longLabel && segPx >= 78) {
+      el.classList.add('has-text');
       el.textContent = longLabel;
-    } else if (widthPct > 2.4 || segPx >= 28) {
+    } else if (segPx >= 28) {
+      el.classList.add('has-text');
       el.textContent = label;
     }
     el.title = tooltip;
     lane.appendChild(el);
+    return el;
   };
 
+  const renderCoalescedLane = (lane, rawItems, minPx = 2) => {
+    if (!lane || !rawItems.length) return;
+    const lanePx = lane.clientWidth || 720;
+    const minDurMs = (minPx / lanePx) * span;
+
+    // 1. Clip to viewport & sort chronologically
+    const clipped = [];
+    for (const it of rawItems) {
+      const cs = Math.max(vStart, it.start);
+      const ce = Math.min(vEnd, it.end);
+      if (ce > cs) clipped.push({ ...it, start: cs, end: ce });
+    }
+    if (!clipped.length) return;
+    clipped.sort((a, b) => a.start - b.start);
+
+    // 2. Merge adjacent same-key segments across sub-pixel gaps
+    const merged = [];
+    for (const it of clipped) {
+      const prev = merged[merged.length - 1];
+      if (prev && prev.key === it.key && it.start - prev.end <= minDurMs) {
+        if (it.end > prev.end) prev.end = it.end;
+      } else {
+        merged.push({ ...it });
+      }
+    }
+
+    // 3. Absorb ultra-short (< minPx) segments into touching left/right neighbor, else drop
+    const kept = [];
+    for (let i = 0; i < merged.length; i++) {
+      const cur = merged[i];
+      if (cur.end - cur.start >= minDurMs) {
+        kept.push(cur);
+        continue;
+      }
+      const prev = kept[kept.length - 1];
+      const next = merged[i + 1];
+      if (prev && cur.start - prev.end <= minDurMs) {
+        prev.end = Math.max(prev.end, cur.end);
+      } else if (next && next.start - cur.end <= minDurMs) {
+        next.start = Math.min(next.start, cur.start);
+      }
+      // else isolated sliver below minPx: skip drawing
+    }
+
+    // 4. Final pass to merge any newly adjacent identical-key blocks
+    const finalItems = [];
+    for (const it of kept) {
+      const prev = finalItems[finalItems.length - 1];
+      if (prev && prev.key === it.key && it.start - prev.end <= minDurMs) {
+        prev.end = Math.max(prev.end, it.end);
+      } else {
+        finalItems.push(it);
+      }
+    }
+
+    for (const it of finalItems) {
+      const dur = it.end - it.start;
+      const tip = `${it.tipPrefix}\n${fmtClock(it.start)} – ${fmtClock(it.end)} (${fmtDur(dur)})`;
+      renderSeg(lane, it.start, it.end, it.bg, it.label, tip);
+    }
+  };
+
+  const usageItems = [];
+  const desktopItems = [];
+  const mobileItems = [];
+  const docItems = [];
+
   for (const b of store.blocks) {
-    const timeTip = `${fmtClock(b.start_at)} – ${fmtClock(b.end_at)} (${fmtDur(b.duration_ms)})`;
     const uCol = b.in_meeting ? '#3b82f6' : b.is_idle ? '#52525b' : '#10b981';
     const uLbl = b.in_meeting ? '影音/会议' : b.is_idle ? '空闲离开' : '活跃';
-    place(laneUsage, b.start_at, b.end_at, uCol, uLbl, `${uLbl} · ${timeTip}`);
+    usageItems.push({
+      key: uLbl,
+      start: b.start_at,
+      end: b.end_at,
+      bg: uCol,
+      label: uLbl,
+      tipPrefix: uLbl,
+    });
 
     if (!b.is_idle) {
       const app = resolveApp(b.process_name, b.device_id, b.sample_title);
-      const lane = isMobileDevice(b.device_id) ? laneMobile : laneDesktop;
-      place(lane, b.start_at, b.end_at, colorFor(b.process_name), app.label, `${app.label} (${app.raw})\n${b.sample_title || ''}\n${timeTip}`);
+      const target = isMobileDevice(b.device_id) ? mobileItems : desktopItems;
+      target.push({
+        key: app.raw,
+        start: b.start_at,
+        end: b.end_at,
+        bg: colorFor(b.process_name),
+        label: app.label,
+        tipPrefix: `${app.label} (${app.raw})${b.sample_title ? '\n' + b.sample_title : ''}`,
+      });
 
       const docLbl = b.document || b.domain || '';
       if (docLbl) {
-        place(laneDocs, b.start_at, b.end_at, colorFor('doc:' + docLbl), docLbl, `${docLbl}\n${timeTip}`);
+        docItems.push({
+          key: docLbl,
+          start: b.start_at,
+          end: b.end_at,
+          bg: colorFor('doc:' + docLbl),
+          label: docLbl,
+          tipPrefix: docLbl,
+        });
       }
     }
   }
 
+  renderCoalescedLane(laneUsage, usageItems, 2);
+  renderCoalescedLane(laneDesktop, desktopItems, 2);
+  renderCoalescedLane(laneMobile, mobileItems, 2);
+  renderCoalescedLane(laneDocs, docItems, 2);
+
   for (const s of store.sessions) {
     const endMs = s.end_at || Date.now();
+    const cs = Math.max(vStart, s.start_at);
+    const ce = Math.min(vEnd, endMs);
+    if (ce <= cs) continue;
+    const lanePx = laneSessions ? (laneSessions.clientWidth || 720) : 720;
+    if (((ce - cs) / span) * lanePx < 1.5) continue;
     const durStr = fmtDurShort(Math.max(0, endMs - s.start_at));
     const longLabel = `${s.title} · ${durStr}`;
-    place(
+    const el = renderSeg(
       laneSessions,
-      s.start_at,
-      endMs,
+      cs,
+      ce,
       colorFor('session:' + s.title),
       s.title,
-      `${s.title} (${s.source}) · ${durStr}\n${fmtClock(s.start_at)} – ${fmtClock(endMs)}`,
+      `${s.title} (${s.source}) · ${durStr}\n${fmtClock(s.start_at)} – ${fmtClock(endMs)}\n点击编辑或删除`,
       longLabel,
     );
+    if (el) {
+      el.style.cursor = 'pointer';
+      el.onclick = e => {
+        e.stopPropagation();
+        if (Date.now() - lastDragAt < 400) return;
+        activeCallbacks?.openBackfill?.(s.start_at, endMs, s);
+      };
+    }
   }
 }
 
@@ -388,7 +495,7 @@ function bindTrackInteraction(callbacks) {
   const sessLaneEl = document.getElementById('lane-sessions');
   if (sessLaneEl) {
     sessLaneEl.onclick = e => {
-      if (dragStartRatio !== null) return;
+      if (dragStartRatio !== null || Date.now() - lastDragAt < 400) return;
       const { ratio } = calc(e.clientX);
       const ts = store.viewStartMs + ratio * (store.viewEndMs - store.viewStartMs);
       callbacks?.openBackfill?.(Math.max(store.fullStartMs, ts - 15 * 60_000), Math.min(store.fullEndMs, ts + 15 * 60_000));
@@ -403,6 +510,7 @@ function bindTrackInteraction(callbacks) {
     dragStartRatio = null;
     dragEl.classList.add('hidden');
     if (r1 - r0 > 0.015) {
+      lastDragAt = Date.now();
       const span = store.viewEndMs - store.viewStartMs;
       callbacks?.openBackfill?.(
         Math.round(store.viewStartMs + r0 * span),

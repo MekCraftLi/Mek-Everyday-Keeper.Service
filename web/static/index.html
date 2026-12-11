@@ -216,7 +216,7 @@
     <div class="modal-scrim" id="bf-close-bg"></div>
     <div class="modal-sheet modal-sm">
       <div class="modal-head">
-        <div class="modal-title"><span data-ico="tag" data-size="15"></span><span>添加时间段标签</span></div>
+        <div class="modal-title"><span data-ico="tag" data-size="15"></span><span id="bf-modal-title">添加时间段标签</span></div>
         <button class="icon-btn" id="bf-close"><span data-ico="x" data-size="16"></span></button>
       </div>
       <div class="modal-body-stack">
@@ -244,7 +244,10 @@
         <input id="bf-title" type="text" placeholder="活动名称（如：吃饭、睡觉、线下讨论）" />
         <input id="bf-project" type="text" placeholder="所属分类 / 项目（可选）" />
         <input id="bf-tags" type="text" placeholder="标签，逗号分隔（可选）" />
-        <button id="bf-save" class="primary-btn">保存到标签轨</button>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button id="bf-delete" type="button" class="ghost-btn hidden" style="color:var(--rose);border-color:rgba(244,63,94,0.4)">删除此标签</button>
+          <button id="bf-save" class="primary-btn" style="flex:1">保存到标签轨</button>
+        </div>
       </div>
     </div>
   </div>

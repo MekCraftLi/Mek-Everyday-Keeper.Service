@@ -154,7 +154,7 @@ const pageCallbacks = {
   reload: () => loadAll(),
   showError,
   openLightbox: id => openLightboxById(id),
-  openBackfill: (s, e) => openBackfillModal(s, e),
+  openBackfill: (s, e, existing = null) => openBackfillModal(s, e, existing),
 };
 
 function renderCurrentTab() {
@@ -370,16 +370,26 @@ function parseBackfillTimes(startEl, endEl, baseDateISO) {
   return { startMs, endMs };
 }
 
-function openBackfillModal(startMs, endMs) {
-  store.pendingBackfill = { startMs, endMs };
+function openBackfillModal(startMs, endMs, existing = null) {
+  store.pendingBackfill = { id: existing?.id || '', startMs, endMs };
+  const titleHead = document.getElementById('bf-modal-title');
+  const delBtn = document.getElementById('bf-delete');
+  const titleEl = document.getElementById('bf-title');
+  const projEl = document.getElementById('bf-project');
+  const tagsEl = document.getElementById('bf-tags');
   const sInput = document.getElementById('bf-start-time');
   const eInput = document.getElementById('bf-end-time');
   const lbl = document.getElementById('bf-range-label');
+  if (titleHead) titleHead.textContent = existing ? '编辑 / 删除时间段标签' : '添加时间段标签';
+  if (delBtn) delBtn.classList.toggle('hidden', !existing?.id);
+  if (titleEl) titleEl.value = existing?.title || '';
+  if (projEl) projEl.value = existing?.project || '';
+  if (tagsEl) tagsEl.value = Array.isArray(existing?.tags) ? existing.tags.join(',') : '';
   if (sInput) sInput.value = toHHMM(startMs);
   if (eInput) eInput.value = toHHMM(endMs);
   const refreshLabel = () => {
     const { startMs: s, endMs: e } = parseBackfillTimes(sInput, eInput, store.dateISO);
-    store.pendingBackfill = { startMs: s, endMs: e };
+    store.pendingBackfill = { id: existing?.id || '', startMs: s, endMs: e };
     if (lbl) lbl.textContent = `${store.dateISO} · ${fmtClock(s)} – ${fmtClock(e)} (${fmtDur(e - s)})`;
   };
   if (sInput) sInput.onchange = refreshLabel;
@@ -503,6 +513,17 @@ function init() {
       if (btn.dataset.tag) document.getElementById('bf-tags').value = btn.dataset.tag;
     };
   });
+  document.getElementById('bf-delete').onclick = async () => {
+    const id = store.pendingBackfill?.id;
+    if (!id) return;
+    try {
+      await apiFetch(`/api/v1/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      closeBF();
+      loadAll();
+    } catch (err) {
+      showError(err.message);
+    }
+  };
   document.getElementById('bf-save').onclick = async () => {
     const sInput = document.getElementById('bf-start-time');
     const eInput = document.getElementById('bf-end-time');
@@ -511,20 +532,23 @@ function init() {
     if (!title) return;
     const project = document.getElementById('bf-project').value.trim();
     const tags = document.getElementById('bf-tags').value.split(',').map(s => s.trim()).filter(Boolean);
+    const body = {
+      title,
+      project,
+      tags,
+      start_at: startMs,
+      end_at: endMs,
+      source: 'web_timeline',
+    };
+    if (store.pendingBackfill?.id) body.id = store.pendingBackfill.id;
     try {
       await apiFetch('/api/v1/sessions/backfill', {
         method: 'POST',
-        body: JSON.stringify({
-          title,
-          project,
-          tags,
-          start_at: startMs,
-          end_at: endMs,
-          source: 'web_timeline',
-        }),
+        body: JSON.stringify(body),
       });
       closeBF();
       document.getElementById('bf-title').value = '';
+      document.getElementById('bf-project').value = '';
       document.getElementById('bf-tags').value = '';
       loadAll();
     } catch (err) {

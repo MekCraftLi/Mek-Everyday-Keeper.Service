@@ -571,13 +571,22 @@ func (db *DB) BackfillSession(ctx context.Context, s model.Session) (model.Sessi
 		return model.Session{}, err
 	}
 	_, err = db.writeDB.ExecContext(ctx, `
-		INSERT OR IGNORE INTO sessions (id, project, title, tags, start_at, end_at, note, source)
+		INSERT OR REPLACE INTO sessions (id, project, title, tags, start_at, end_at, note, source)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`, s.ID, nullableString(s.Project), s.Title, tags, s.StartAt, *s.EndAt, nullableString(s.Note), s.Source)
 	if err != nil {
 		return model.Session{}, err
 	}
 	return s, nil
+}
+
+func (db *DB) DeleteSession(ctx context.Context, id string) (bool, error) {
+	res, err := db.writeDB.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 func (db *DB) CreateJournalEntry(ctx context.Context, entry model.JournalEntry, links []model.EntityLink) (model.JournalEntry, error) {
