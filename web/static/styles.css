@@ -561,25 +561,25 @@ input:focus, select:focus, textarea:focus { border-color: var(--indigo); }
   flex: 1;
   height: 26px;
   background: var(--surface-2);
-  border-radius: 5px;
+  border-radius: 2px;
   overflow: hidden;
   cursor: crosshair;
 }
 .tl-seg {
   position: absolute;
-  top: 2px;
-  bottom: 2px;
-  border-radius: 3px;
+  top: 0;
+  bottom: 0;
+  border-radius: 0;
   font-size: 10px;
-  line-height: 22px;
-  padding: 0 5px;
+  line-height: 26px;
+  padding: 0;
   color: #fff;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  border-right: 1px solid rgba(0, 0, 0, 0.25);
 }
-.tl-seg:hover { filter: brightness(1.18); z-index: 3; box-shadow: 0 0 0 1px #fff; }
+.tl-seg.has-text { padding: 0 5px; }
+.tl-seg:hover { filter: brightness(1.16); z-index: 3; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.85); }
 .scrub-line { position: absolute; top: 26px; bottom: 10px; width: 2px; background: var(--amber); pointer-events: none; z-index: 6; }
 .drag-box { position: absolute; top: 26px; bottom: 10px; background: var(--indigo-soft); border: 1px dashed var(--indigo); pointer-events: none; z-index: 5; }
 
