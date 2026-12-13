@@ -208,3 +208,46 @@ func TestConcurrentWritesNoBusyError(t *testing.T) {
 		t.Fatalf("unexpected counts after concurrent writes: %+v", counts)
 	}
 }
+
+func TestMangaSchemaAndPerfIndexesPresent(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "manga_schema.db")
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	expectedTables := []string{
+		"manga_categories",
+		"manga_items",
+		"manga_item_categories",
+		"manga_chapters",
+		"manga_reading_sessions",
+	}
+	for _, tbl := range expectedTables {
+		var name string
+		if err := db.Read().QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&name); err != nil {
+			t.Fatalf("expected table %s to exist: %v", tbl, err)
+		}
+		var count int
+		if err := db.Read().QueryRow(`SELECT COUNT(1) FROM ` + tbl).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", tbl, err)
+		}
+		if count != 0 {
+			t.Fatalf("expected empty table %s, got %d rows", tbl, count)
+		}
+	}
+
+	expectedIndexes := []string{
+		"idx_sessions_end_start",
+		"idx_window_events_end_start",
+		"idx_window_events_dev_end_start",
+		"idx_metric_samples_metric_ts",
+	}
+	for _, idx := range expectedIndexes {
+		var name string
+		if err := db.Read().QueryRow(`SELECT name FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&name); err != nil {
+			t.Fatalf("expected index %s to exist: %v", idx, err)
+		}
+	}
+}

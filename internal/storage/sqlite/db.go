@@ -30,9 +30,10 @@ func Open(path string) (*DB, error) {
 		return nil, fmt.Errorf("create db parent dir: %w", err)
 	}
 
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", path)
+	writeDSN := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16384)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)", path)
+	readDSN := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16384)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)&_pragma=query_only(ON)", path)
 
-	writeDB, err := sql.Open("sqlite", dsn)
+	writeDB, err := sql.Open("sqlite", writeDSN)
 	if err != nil {
 		return nil, fmt.Errorf("open write sqlite: %w", err)
 	}
@@ -46,13 +47,13 @@ func Open(path string) (*DB, error) {
 		return nil, fmt.Errorf("ping write sqlite: %w", err)
 	}
 
-	// Ensure WAL mode is active before opening read connections.
-	if _, err := writeDB.Exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;`); err != nil {
+	// Ensure WAL mode and tuning pragmas are active before opening read connections.
+	if _, err := writeDB.Exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA cache_size = -16384; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 67108864;`); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("apply pragmas: %w", err)
 	}
 
-	readDB, err := sql.Open("sqlite", dsn)
+	readDB, err := sql.Open("sqlite", readDSN)
 	if err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("open read sqlite: %w", err)

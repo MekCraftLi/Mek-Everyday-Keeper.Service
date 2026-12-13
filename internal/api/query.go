@@ -397,7 +397,8 @@ func (s *Server) handleListJournal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	items, err := s.db.QueryJournalEntries(r.Context(), fromMs, toMs, limit)
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	items, err := s.db.QueryJournalEntriesFiltered(r.Context(), fromMs, toMs, q, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
@@ -405,6 +406,66 @@ func (s *Server) handleListJournal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"count":   len(items),
 		"entries": items,
+	})
+}
+
+func (s *Server) handleUpdateJournal(w http.ResponseWriter, r *http.Request) {
+	entryID := strings.TrimSpace(r.PathValue("id"))
+	if entryID == "" {
+		writeError(w, http.StatusBadRequest, "missing_id", "journal id is required")
+		return
+	}
+	var req createJournalRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.BodyMD) == "" {
+		writeError(w, http.StatusBadRequest, "missing_body", "body_md is required")
+		return
+	}
+	links := journal.ExtractLinks("journal", entryID, req.BodyMD)
+	entry, found, err := s.db.UpdateJournalEntry(r.Context(), model.JournalEntry{
+		ID:         entryID,
+		Title:      req.Title,
+		BodyMD:     req.BodyMD,
+		OccurredAt: req.OccurredAt,
+		Tags:       req.Tags,
+	}, links)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "update_failed", err.Error())
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "not_found", "journal entry not found")
+		return
+	}
+	s.bus.Publish("journal", map[string]any{"id": entry.ID, "title": entry.Title, "action": "updated", "links": len(links)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entry": entry,
+		"links": links,
+	})
+}
+
+func (s *Server) handleDeleteJournal(w http.ResponseWriter, r *http.Request) {
+	entryID := strings.TrimSpace(r.PathValue("id"))
+	if entryID == "" {
+		writeError(w, http.StatusBadRequest, "missing_id", "journal id is required")
+		return
+	}
+	deleted, err := s.db.DeleteJournalEntry(r.Context(), entryID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	if !deleted {
+		writeError(w, http.StatusNotFound, "not_found", "journal entry not found")
+		return
+	}
+	s.bus.Publish("journal", map[string]any{"id": entryID, "action": "deleted"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": true,
+		"id":      entryID,
 	})
 }
 

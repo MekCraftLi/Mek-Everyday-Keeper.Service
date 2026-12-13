@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/archive"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/energy"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/events"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/model"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/rules"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
@@ -29,6 +31,11 @@ type Server struct {
 	tailscaledSock string
 	startedAt      time.Time
 	mux            *http.ServeMux
+
+	statusMu      sync.Mutex
+	statusCounts  model.StatusCounts
+	statusCached  bool
+	statusCacheAt time.Time
 }
 
 func NewServer(cfg config.Config, db *sqlite.DB, assetStore *assets.Store) *Server {
@@ -85,6 +92,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/archive/run", s.handleArchiveRun)
 	s.mux.HandleFunc("POST /api/v1/journal", s.handleCreateJournal)
 	s.mux.HandleFunc("GET /api/v1/journal", s.handleListJournal)
+	s.mux.HandleFunc("PUT /api/v1/journal/{id}", s.handleUpdateJournal)
+	s.mux.HandleFunc("DELETE /api/v1/journal/{id}", s.handleDeleteJournal)
 	s.mux.HandleFunc("POST /api/v1/annotations", s.handleCreateAnnotation)
 	s.mux.HandleFunc("GET /api/v1/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/v1/sessions/start", s.handleSessionStart)
@@ -120,10 +129,25 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	counts, err := s.db.GetStatusCounts(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
-		return
+	const statusCacheTTL = 5 * time.Second
+	now := time.Now()
+	s.statusMu.Lock()
+	cached := s.statusCached && now.Sub(s.statusCacheAt) < statusCacheTTL
+	counts := s.statusCounts
+	s.statusMu.Unlock()
+
+	if !cached {
+		fresh, err := s.db.GetStatusCounts(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "db_error", err.Error())
+			return
+		}
+		s.statusMu.Lock()
+		s.statusCounts = fresh
+		s.statusCached = true
+		s.statusCacheAt = time.Now()
+		counts = fresh
+		s.statusMu.Unlock()
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

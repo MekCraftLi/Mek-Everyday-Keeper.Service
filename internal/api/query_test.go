@@ -189,6 +189,33 @@ func TestPhase2QueryJournalRulesSessionsAndAssets(t *testing.T) {
 		t.Fatalf("reverse link lookup failed: %d %s", linkRec.Code, linkRec.Body.String())
 	}
 
+	// 7b. Update journal, query with search filter, then delete.
+	updRec := doReq(http.MethodPut, "/api/v1/journal/01JJRN001", createJournalRequest{
+		Title:      "Phase 2 Updated",
+		BodyMD:     "Updated note with keeper://app/Code.exe",
+		OccurredAt: base + 100000,
+		Tags:       []string{"milestone", "edited"},
+	})
+	if updRec.Code != http.StatusOK || !bytes.Contains(updRec.Body.Bytes(), []byte("Phase 2 Updated")) {
+		t.Fatalf("update journal failed: %d %s", updRec.Code, updRec.Body.String())
+	}
+	searchRec := doReq(http.MethodGet, "/api/v1/journal?from=1700000000000&to=1700001000000&q=Updated", nil)
+	if searchRec.Code != http.StatusOK || !bytes.Contains(searchRec.Body.Bytes(), []byte("01JJRN001")) {
+		t.Fatalf("search journal failed: %d %s", searchRec.Code, searchRec.Body.String())
+	}
+	delRec := doReq(http.MethodDelete, "/api/v1/journal/01JJRN001", nil)
+	if delRec.Code != http.StatusOK || !bytes.Contains(delRec.Body.Bytes(), []byte(`"deleted":true`)) {
+		t.Fatalf("delete journal failed: %d %s", delRec.Code, delRec.Body.String())
+	}
+	// Re-create so overview count remains consistent.
+	_ = doReq(http.MethodPost, "/api/v1/journal", createJournalRequest{
+		ID:         "01JJRN002",
+		Title:      "Phase 2 Final",
+		BodyMD:     "Restored note",
+		OccurredAt: base + 100000,
+		Tags:       []string{"milestone"},
+	})
+
 	// 8. Sessions start -> stop -> backfill.
 	if r := doReq(http.MethodPost, "/api/v1/sessions/start", model.Session{Title: "Deep Work", Project: "keeper"}); r.Code != http.StatusOK {
 		t.Fatalf("session start: %d %s", r.Code, r.Body.String())

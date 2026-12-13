@@ -20,4 +20,4 @@ archive:
   worker_concurrency: 1
   task_timeout_sec: 300
   warm_after_days: 30
-  cold_after_days: 90
+  cold_after_days: 30

@@ -35,7 +35,7 @@ func main() {
 		assetsDir     = flag.String("assets", "./data/assets", "path to hot CAS assets directory")
 		stageDir      = flag.String("stage", "/home/mekli/tmp-cold-shards", "staging directory for tar.zst shards")
 		remoteDir     = flag.String("remote-dir", "/MekEverydayKeeper/cold/shards", "BaiduPCS remote directory")
-		olderThanDays = flag.Int("older-than-days", 90, "archive hot assets older than N days")
+		olderThanDays = flag.Int("older-than-days", 30, "archive hot assets older than N days")
 		baidupcsBin   = flag.String("baidupcs", "/home/mekli/.local/bin/BaiduPCS-Go", "path to BaiduPCS-Go binary")
 		keepLocal     = flag.Bool("keep-local", false, "keep local hot files after archiving")
 		dryRun        = flag.Bool("dry-run", false, "only inspect and print plan")

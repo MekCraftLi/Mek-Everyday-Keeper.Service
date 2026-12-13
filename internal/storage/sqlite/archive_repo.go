@@ -33,6 +33,7 @@ func (db *DB) FindArchivableAssets(ctx context.Context, targetTier string, cutof
 			       COALESCE(archive_uri, ''), captured_at, COALESCE(metadata, '')
 			FROM assets
 			WHERE storage_tier = ? AND captured_at <= ?
+			  AND kind NOT IN ('journal_image', 'manga_cover')
 			ORDER BY captured_at ASC
 			LIMIT ?
 		`
@@ -45,6 +46,7 @@ func (db *DB) FindArchivableAssets(ctx context.Context, targetTier string, cutof
 			       COALESCE(archive_uri, ''), captured_at, COALESCE(metadata, '')
 			FROM assets
 			WHERE storage_tier IN (?, ?) AND captured_at <= ?
+			  AND kind NOT IN ('journal_image', 'manga_cover')
 			ORDER BY captured_at ASC
 			LIMIT ?
 		`
@@ -138,6 +140,7 @@ func (db *DB) ListAllHotAssetsBefore(ctx context.Context, cutoffMs int64) ([]mod
 		       COALESCE(archive_uri, ''), captured_at, COALESCE(metadata, '')
 		FROM assets
 		WHERE storage_tier = 'hot' AND captured_at <= ?
+		  AND kind NOT IN ('journal_image', 'manga_cover')
 		ORDER BY captured_at ASC
 	`, cutoffMs)
 	if err != nil {

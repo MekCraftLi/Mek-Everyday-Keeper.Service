@@ -271,9 +271,10 @@ func (db *DB) QueryOverview(ctx context.Context, fromMs, toMs int64, deviceID st
 	}
 	if err := db.readDB.QueryRowContext(ctx, `
 		SELECT
-			(SELECT COUNT(1) FROM sessions WHERE COALESCE(end_at, CAST(strftime('%s','now') AS INTEGER) * 1000) >= ? AND start_at <= ?),
+			(SELECT COUNT(1) FROM sessions WHERE end_at IS NULL AND start_at <= ?) +
+			(SELECT COUNT(1) FROM sessions WHERE end_at >= ? AND start_at <= ?),
 			(SELECT COUNT(1) FROM journal_entries WHERE occurred_at >= ? AND occurred_at <= ?)
-	`, fromMs, toMs, fromMs, toMs).Scan(&st.SessionCount, &st.JournalCount); err != nil {
+	`, toMs, fromMs, toMs, fromMs, toMs).Scan(&st.SessionCount, &st.JournalCount); err != nil {
 		return OverviewStats{}, err
 	}
 	return st, nil
@@ -284,12 +285,19 @@ func (db *DB) QuerySessionsRange(ctx context.Context, fromMs, toMs int64, limit 
 		limit = 200
 	}
 	rows, err := db.readDB.QueryContext(ctx, `
-		SELECT id, COALESCE(project, ''), title, COALESCE(tags, ''), start_at, end_at, COALESCE(note, ''), source
-		FROM sessions
-		WHERE COALESCE(end_at, CAST(strftime('%s','now') AS INTEGER) * 1000) >= ? AND start_at <= ?
-		ORDER BY start_at ASC
+		SELECT id, project, title, tags, start_at, end_at, note, source
+		FROM (
+			SELECT id, COALESCE(project, '') AS project, title, COALESCE(tags, '') AS tags, start_at, end_at, COALESCE(note, '') AS note, source
+			FROM sessions
+			WHERE end_at IS NULL AND start_at <= ?
+			UNION ALL
+			SELECT id, COALESCE(project, '') AS project, title, COALESCE(tags, '') AS tags, start_at, end_at, COALESCE(note, '') AS note, source
+			FROM sessions INDEXED BY idx_sessions_end_start
+			WHERE end_at >= ? AND start_at <= ?
+		)
+		ORDER BY start_at + 0 ASC
 		LIMIT ?
-	`, fromMs, toMs, limit)
+	`, toMs, fromMs, toMs, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -642,16 +650,28 @@ func (db *DB) CreateJournalEntry(ctx context.Context, entry model.JournalEntry, 
 }
 
 func (db *DB) QueryJournalEntries(ctx context.Context, fromMs, toMs int64, limit int) ([]model.JournalEntry, error) {
+	return db.QueryJournalEntriesFiltered(ctx, fromMs, toMs, "", limit)
+}
+
+func (db *DB) QueryJournalEntriesFiltered(ctx context.Context, fromMs, toMs int64, searchQuery string, limit int) ([]model.JournalEntry, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := db.readDB.QueryContext(ctx, `
+	q := `
 		SELECT id, COALESCE(title, ''), body_md, occurred_at, created_at, updated_at, COALESCE(tags, '')
 		FROM journal_entries
 		WHERE occurred_at >= ? AND occurred_at <= ?
-		ORDER BY occurred_at DESC
-		LIMIT ?
-	`, fromMs, toMs, limit)
+	`
+	args := []any{fromMs, toMs}
+	if s := strings.TrimSpace(searchQuery); s != "" {
+		like := "%" + s + "%"
+		q += ` AND (COALESCE(title, '') LIKE ? OR body_md LIKE ? OR COALESCE(tags, '') LIKE ?)`
+		args = append(args, like, like, like)
+	}
+	q += ` ORDER BY occurred_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := db.readDB.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -670,6 +690,98 @@ func (db *DB) QueryJournalEntries(ctx context.Context, fromMs, toMs int64, limit
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func (db *DB) UpdateJournalEntry(ctx context.Context, entry model.JournalEntry, links []model.EntityLink) (model.JournalEntry, bool, error) {
+	if entry.ID == "" || strings.TrimSpace(entry.BodyMD) == "" {
+		return model.JournalEntry{}, false, errors.New("journal id and body_md are required")
+	}
+	now := time.Now().UTC().UnixMilli()
+
+	tx, err := db.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return model.JournalEntry{}, false, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	var existingCreatedAt, existingOccurredAt int64
+	err = tx.QueryRowContext(ctx, `SELECT created_at, occurred_at FROM journal_entries WHERE id = ?`, entry.ID).Scan(&existingCreatedAt, &existingOccurredAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = tx.Rollback()
+		return model.JournalEntry{}, false, nil
+	}
+	if err != nil {
+		return model.JournalEntry{}, false, err
+	}
+
+	entry.CreatedAt = existingCreatedAt
+	if entry.OccurredAt == 0 {
+		entry.OccurredAt = existingOccurredAt
+	}
+	entry.UpdatedAt = now
+
+	tags, mErr := marshalStringSlice(entry.Tags)
+	if mErr != nil {
+		err = mErr
+		return model.JournalEntry{}, false, err
+	}
+
+	if _, err = tx.ExecContext(ctx, `
+		UPDATE journal_entries
+		SET title = ?, body_md = ?, occurred_at = ?, updated_at = ?, tags = ?
+		WHERE id = ?
+	`, nullableString(entry.Title), entry.BodyMD, entry.OccurredAt, entry.UpdatedAt, tags, entry.ID); err != nil {
+		return model.JournalEntry{}, false, err
+	}
+
+	if _, err = tx.ExecContext(ctx, `DELETE FROM entity_links WHERE source_type = 'journal' AND source_id = ?`, entry.ID); err != nil {
+		return model.JournalEntry{}, false, err
+	}
+	for _, l := range links {
+		if _, err = tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO entity_links (source_type, source_id, target_type, target_id)
+			VALUES (?, ?, ?, ?)
+		`, l.SourceType, l.SourceID, l.TargetType, l.TargetID); err != nil {
+			return model.JournalEntry{}, false, err
+		}
+	}
+
+	if err = tx.Commit(); err != nil {
+		return model.JournalEntry{}, false, err
+	}
+	return entry, true, nil
+}
+
+func (db *DB) DeleteJournalEntry(ctx context.Context, id string) (bool, error) {
+	if strings.TrimSpace(id) == "" {
+		return false, errors.New("journal id is required")
+	}
+	tx, err := db.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	if _, err = tx.ExecContext(ctx, `DELETE FROM entity_links WHERE source_type = 'journal' AND source_id = ?`, id); err != nil {
+		return false, err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM journal_entries WHERE id = ?`, id)
+	if err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 func (db *DB) QueryLinksBidirectional(ctx context.Context, nodeType, nodeID string) (incoming []model.EntityLink, outgoing []model.EntityLink, err error) {
