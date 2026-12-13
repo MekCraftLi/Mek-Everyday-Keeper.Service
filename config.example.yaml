@@ -21,3 +21,14 @@ archive:
   task_timeout_sec: 300
   warm_after_days: 30
   cold_after_days: 30
+
+manga:
+  enabled: true
+  data_dir: "./data/manga"
+  local_dir: "./data/manga/local"
+  proxy_url: "http://127.0.0.1:17899"
+  fallback_proxy_url: "http://127.0.0.1:7897"
+  mihomo_socket: "/tmp/verge/verge-mihomo.sock"
+  mihomo_group: "Keeper-Manga"
+  probe_interval_min: 15
+  record_db: false

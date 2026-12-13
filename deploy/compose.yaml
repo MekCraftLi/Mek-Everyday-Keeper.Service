@@ -15,11 +15,16 @@ services:
       KEEPER_LISTEN: "${KEEPER_LISTEN:-0.0.0.0:8780}"
       KEEPER_DATA_DIR: "/data"
       KEEPER_AUTH_TOKEN: "${KEEPER_AUTH_TOKEN:?KEEPER_AUTH_TOKEN is required}"
+      KEEPER_MANGA_PROXY_URL: "${KEEPER_MANGA_PROXY_URL:-http://127.0.0.1:17899}"
+      KEEPER_MANGA_FALLBACK_PROXY_URL: "${KEEPER_MANGA_FALLBACK_PROXY_URL:-http://127.0.0.1:7897}"
+      KEEPER_MIHOMO_SOCKET: "${KEEPER_MIHOMO_SOCKET:-/tmp/verge/verge-mihomo.sock}"
+      KEEPER_MIHOMO_GROUP: "${KEEPER_MIHOMO_GROUP:-Keeper-Manga}"
       TZ: "${TZ:-Asia/Shanghai}"
     volumes:
       # IMPORTANT: Always mount the entire /data directory (NOT a single .db file) for SQLite WAL safety!
       - "${KEEPER_HOST_DATA_DIR:-../data}:/data:Z"
       - "/run/tailscale:/run/tailscale:ro"
+      - "/tmp/verge:/tmp/verge"
       - "/home/mekli/.local/bin/BaiduPCS-Go:/usr/local/bin/BaiduPCS-Go:ro,Z"
       - "/home/mekli/.config/BaiduPCS-Go:/home/keeper/.config/BaiduPCS-Go:Z"
     mem_limit: 512m

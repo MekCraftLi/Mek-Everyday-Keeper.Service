@@ -11,6 +11,7 @@ import (
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/energy"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/events"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/model"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/rules"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
@@ -25,6 +26,7 @@ type Server struct {
 	assetStore     *assets.Store
 	archiver       *archive.Manager
 	energySvc      *energy.Service
+	mangaSvc       *manga.Service
 	thumbCache     *assets.ThumbCache
 	ruleEngine     *rules.Engine
 	bus            *events.Bus
@@ -114,6 +116,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/energy/config", s.handleEnergyPutConfig)
 	s.mux.HandleFunc("GET /api/v1/energy/export.csv", s.handleEnergyExportCSV)
 	s.mux.HandleFunc("GET /api/v1/energy/ac/export.csv", s.handleEnergyAcExportCSV)
+
+	// Extensible multi-source Manga proxy & local library endpoints
+	s.registerMangaRoutes()
 }
 
 func (s *Server) Handler() http.Handler {

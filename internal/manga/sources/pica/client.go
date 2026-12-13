@@ -1,0 +1,1004 @@
+package pica
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga/clashproxy"
+)
+
+const (
+	APIKey       = "C69BAF41DA5ABD1FFEDC6D2FEA56B"
+	AppVersion   = "2.2.1.3.3.4"
+	BuildVersion = "44"
+	BaseURL      = "https://picaapi.picacomic.com/"
+	HMACKey      = `~d}$Q7$eIni=V)9\RK/P.RM4;9[7|@/CA}b~OW!3?EV` + "`" + `:<>M7pddUBL5n|0/*Cn`
+	MinReqGap    = 1100 * time.Millisecond
+)
+
+var allowedImgHostRe = regexp.MustCompile(`(?i)(^|\.)picacomic\.com$|(^|\.)diwodiwo\.xyz$|(^|\.)bidobido\.xyz$`)
+
+type persistedSession struct {
+	Token   string         `json:"token"`
+	Email   string         `json:"email"`
+	Profile map[string]any `json:"profile"`
+	At      int64          `json:"at"`
+}
+
+// Client implements manga.Source + Category/Search/Account/Social for PicACG.
+type Client struct {
+	dataDir     string
+	sessionPath string
+	imgCacheDir string
+	proxy       *clashproxy.Selector
+	cache       *manga.TTLCache
+
+	mu      sync.RWMutex
+	session *persistedSession
+
+	rateMu sync.Mutex
+	lastAt time.Time
+}
+
+func New(dataDir string, proxy *clashproxy.Selector) *Client {
+	sessDir := filepath.Join(dataDir, "sessions")
+	_ = os.MkdirAll(sessDir, 0o700)
+	c := &Client{
+		dataDir:     dataDir,
+		sessionPath: filepath.Join(sessDir, "pica.json"),
+		imgCacheDir: filepath.Join(dataDir, "cache", "pages", "pica"),
+		proxy:       proxy,
+		cache:       manga.NewTTLCache(512),
+	}
+	c.loadSession()
+	return c
+}
+
+func (c *Client) loadSession() {
+	raw, err := os.ReadFile(c.sessionPath)
+	if err != nil {
+		return
+	}
+	var s persistedSession
+	if json.Unmarshal(raw, &s) == nil && s.Token != "" {
+		c.session = &s
+	}
+}
+
+func (c *Client) saveSessionLocked() {
+	if c.session == nil {
+		_ = os.Remove(c.sessionPath)
+		return
+	}
+	raw, _ := json.MarshalIndent(c.session, "", " ")
+	_ = os.WriteFile(c.sessionPath, raw, 0o600)
+}
+
+func (c *Client) ID() string          { return "pica" }
+func (c *Client) Name() string        { return "PicACG" }
+func (c *Client) Description() string { return "哔咔漫画 · 分类图墙/高密度短篇/大收藏" }
+
+func (c *Client) Capabilities() manga.SourceCapabilities {
+	return manga.SourceCapabilities{
+		Discover:      true,
+		Categories:    true,
+		CategoryCover: true,
+		Search:        true,
+		Account:       true,
+		Folders:       false,
+		History:       false,
+		Notifications: false,
+		Comments:      true,
+		Social:        true,
+		Lines:         false,
+		Download:      true,
+		NeedsProxy:    true,
+		IsLocal:       false,
+	}
+}
+
+func (c *Client) SortOptions() []manga.SortOption {
+	return []manga.SortOption{
+		{Value: "", Label: "默认排序"},
+		{Value: "dd", Label: "新到旧"},
+		{Value: "da", Label: "旧到新"},
+		{Value: "ld", Label: "最多喜欢"},
+		{Value: "vd", Label: "最多观看"},
+	}
+}
+
+func (c *Client) Info(_ context.Context) manga.SourceInfo {
+	c.mu.RLock()
+	loggedIn := c.session != nil && c.session.Token != ""
+	var label string
+	if loggedIn {
+		if c.session.Profile != nil {
+			label = asString(c.session.Profile["name"])
+		}
+		if label == "" {
+			label = c.session.Email
+		}
+	}
+	c.mu.RUnlock()
+	return manga.SourceInfo{
+		ID:           c.ID(),
+		Name:         c.Name(),
+		Description:  c.Description(),
+		Capabilities: c.Capabilities(),
+		SortOptions:  c.SortOptions(),
+		LoggedIn:     loggedIn,
+		AccountLabel: label,
+		ActiveHost:   "picaapi.picacomic.com",
+	}
+}
+
+/* ---------- Signing & Rate-Limited HTTP ---------- */
+
+// Sign computes PicACG's HMAC-SHA256 request signature.
+func Sign(pathAndQuery, method, ts, nonce string) string {
+	raw := strings.ToLower(pathAndQuery + ts + nonce + method + APIKey)
+	mac := hmac.New(sha256.New, []byte(HMACKey))
+	mac.Write([]byte(raw))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func randomNonce() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func (c *Client) waitRateLimit(ctx context.Context) error {
+	c.rateMu.Lock()
+	defer c.rateMu.Unlock()
+	wait := time.Until(c.lastAt.Add(MinReqGap))
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	c.lastAt = time.Now()
+	return nil
+}
+
+func (c *Client) call(ctx context.Context, method, pathAndQuery string, body any, retry429 bool) (int, map[string]any, error) {
+	if err := c.waitRateLimit(ctx); err != nil {
+		return 0, nil, err
+	}
+
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	nonce := randomNonce()
+	sig := Sign(pathAndQuery, method, ts, nonce)
+
+	var reader io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, BaseURL+pathAndQuery, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("accept", "application/vnd.picacomic.com.v1+json")
+	req.Header.Set("api-key", APIKey)
+	req.Header.Set("app-version", AppVersion)
+	req.Header.Set("app-build-version", BuildVersion)
+	req.Header.Set("app-platform", "android")
+	req.Header.Set("app-channel", "1")
+	req.Header.Set("app-uuid", "defaultUuid")
+	req.Header.Set("image-quality", "2")
+	req.Header.Set("time", ts)
+	req.Header.Set("nonce", nonce)
+	req.Header.Set("signature", sig)
+	req.Header.Set("user-agent", "okhttp/3.8.1")
+	if body != nil {
+		req.Header.Set("content-type", "application/json")
+	}
+
+	c.mu.RLock()
+	if c.session != nil && c.session.Token != "" {
+		req.Header.Set("authorization", c.session.Token)
+	}
+	c.mu.RUnlock()
+
+	httpClient := c.proxy.HTTPClient(25 * time.Second)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		c.proxy.ReportResult(false)
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+
+	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
+	if err != nil {
+		c.proxy.ReportResult(false)
+		return 0, nil, err
+	}
+
+	if resp.StatusCode == http.StatusTooManyRequests && retry429 {
+		timer := time.NewTimer(12 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 429, nil, ctx.Err()
+		case <-timer.C:
+		}
+		return c.call(ctx, method, pathAndQuery, body, false)
+	}
+
+	c.proxy.ReportResult(true)
+	var js map[string]any
+	_ = json.Unmarshal(rawBytes, &js)
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		c.mu.Lock()
+		c.session = nil
+		c.saveSessionLocked()
+		c.mu.Unlock()
+		return 401, js, &manga.ErrAuthRequired{Source: "pica", Message: "PicACG 登录凭据已失效，请重新登录"}
+	}
+	return resp.StatusCode, js, nil
+}
+
+func (c *Client) ensureLoggedIn() error {
+	c.mu.RLock()
+	ok := c.session != nil && c.session.Token != ""
+	c.mu.RUnlock()
+	if !ok {
+		return &manga.ErrAuthRequired{Source: "pica", Message: "PicACG 需要先登录才能浏览"}
+	}
+	return nil
+}
+
+/* ---------- Normalization ---------- */
+
+func staticURL(media map[string]any) string {
+	if media == nil {
+		return ""
+	}
+	fs := strings.TrimRight(asString(media["fileServer"]), "/")
+	p := strings.TrimLeft(asString(media["path"]), "/")
+	if fs == "" || p == "" {
+		return ""
+	}
+	return fs + "/static/" + p
+}
+
+func proxyImgURL(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	return "/api/v1/manga/sources/pica/media/proxy?u=" + url.QueryEscape(rawURL)
+}
+
+func normalizeComic(d map[string]any) manga.ComicSummary {
+	thumb, _ := d["thumb"].(map[string]any)
+	tags := asStringSlice(d["categories"])
+	cat := ""
+	if len(tags) > 0 {
+		cat = tags[0]
+	}
+	likes := asInt(d["likesCount"])
+	if likes == 0 {
+		likes = asInt(d["totalLikes"])
+	}
+	return manga.ComicSummary{
+		ID:       asString(d["_id"]),
+		SourceID: "pica",
+		Title:    asString(d["title"]),
+		Author:   asString(d["author"]),
+		Category: cat,
+		Tags:     tags,
+		CoverURL: proxyImgURL(staticURL(thumb)),
+		Pages:    asInt(d["pagesCount"]),
+		Episodes: asInt(d["epsCount"]),
+		Likes:    likes,
+		Views:    asInt(d["totalViews"]),
+		Finished: asBool(d["finished"]),
+	}
+}
+
+func normalizeList(js map[string]any) *manga.ComicListPage {
+	data, _ := js["data"].(map[string]any)
+	comics, _ := data["comics"].(map[string]any)
+	docs, _ := comics["docs"].([]any)
+	items := make([]manga.ComicSummary, 0, len(docs))
+	for _, raw := range docs {
+		if m, ok := raw.(map[string]any); ok {
+			items = append(items, normalizeComic(m))
+		}
+	}
+	page := asInt(comics["page"])
+	if page <= 0 {
+		page = 1
+	}
+	pages := asInt(comics["pages"])
+	if pages <= 0 {
+		pages = 1
+	}
+	return &manga.ComicListPage{
+		SourceID: "pica",
+		Items:    items,
+		Total:    asInt(comics["total"]),
+		Page:     page,
+		Pages:    pages,
+		HasMore:  page < pages,
+	}
+}
+
+/* ---------- Core Source Methods ---------- */
+
+func (c *Client) Home(ctx context.Context, page int) (*manga.HomeResponse, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	if page <= 0 {
+		page = 1
+	}
+	cacheKey := fmt.Sprintf("pica:home:%d", page)
+	if hit, ok := c.cache.Get(cacheKey); ok {
+		return hit.(*manga.HomeResponse), nil
+	}
+
+	status, js, err := c.call(ctx, http.MethodGet, fmt.Sprintf("comics?page=%d", page), nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica latest HTTP %d", status)
+	}
+	latestPage := normalizeList(js)
+
+	var blocks []manga.HomeBlock
+	if page == 1 {
+		for _, spec := range []struct {
+			id, title string
+		}{
+			{id: "hot", title: "大家都在看"},
+			{id: "pick", title: "大濕推薦"},
+		} {
+			fl, err := c.Filter(ctx, spec.title, "", "", 1)
+			if err == nil && len(fl.Items) > 0 {
+				items := fl.Items
+				if len(items) > 12 {
+					items = items[:12]
+				}
+				blocks = append(blocks, manga.HomeBlock{
+					ID:    spec.id,
+					Title: spec.title,
+					Items: items,
+				})
+			}
+		}
+	}
+
+	res := &manga.HomeResponse{
+		SourceID: "pica",
+		Page:     latestPage.Page,
+		HasMore:  latestPage.HasMore,
+		Blocks:   blocks,
+		Latest:   latestPage.Items,
+	}
+	c.cache.Set(cacheKey, res, 60*time.Second)
+	return res, nil
+}
+
+func (c *Client) Categories(ctx context.Context) (*manga.CategoriesResponse, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	if hit, ok := c.cache.Get("pica:cats"); ok {
+		return hit.(*manga.CategoriesResponse), nil
+	}
+	status, js, err := c.call(ctx, http.MethodGet, "categories", nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica categories HTTP %d", status)
+	}
+	data, _ := js["data"].(map[string]any)
+	rawCats, _ := data["categories"].([]any)
+	cats := make([]manga.CategoryItem, 0, len(rawCats))
+	for _, raw := range rawCats {
+		cm, ok := raw.(map[string]any)
+		if !ok || asBool(cm["isWeb"]) {
+			continue
+		}
+		title := asString(cm["title"])
+		if title == "" {
+			continue
+		}
+		thumb, _ := cm["thumb"].(map[string]any)
+		cats = append(cats, manga.CategoryItem{
+			ID:       title,
+			Slug:     title,
+			Name:     title,
+			CoverURL: proxyImgURL(staticURL(thumb)),
+		})
+	}
+	res := &manga.CategoriesResponse{
+		SourceID:    "pica",
+		Categories:  cats,
+		SortOptions: c.SortOptions(),
+	}
+	c.cache.Set("pica:cats", res, 5*time.Minute)
+	return res, nil
+}
+
+func (c *Client) Filter(ctx context.Context, category, _, order string, page int) (*manga.ComicListPage, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	if page <= 0 {
+		page = 1
+	}
+	cacheKey := fmt.Sprintf("pica:filter:%s:%s:%d", category, order, page)
+	if hit, ok := c.cache.Get(cacheKey); ok {
+		return hit.(*manga.ComicListPage), nil
+	}
+	sortParam := ""
+	switch order {
+	case "dd", "da", "ld", "vd":
+		sortParam = "&s=" + order
+	}
+	pathQ := fmt.Sprintf("comics?page=%d&c=%s%s", page, url.QueryEscape(category), sortParam)
+	status, js, err := c.call(ctx, http.MethodGet, pathQ, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica filter HTTP %d", status)
+	}
+	res := normalizeList(js)
+	c.cache.Set(cacheKey, res, 60*time.Second)
+	return res, nil
+}
+
+func (c *Client) Search(ctx context.Context, query, order string, page int) (*manga.ComicListPage, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	if page <= 0 {
+		page = 1
+	}
+	body := map[string]any{"keyword": strings.TrimSpace(query)}
+	switch order {
+	case "dd", "da", "ld", "vd":
+		body["sort"] = order
+	}
+	status, js, err := c.call(ctx, http.MethodPost, fmt.Sprintf("comics/advanced-search?page=%d", page), body, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica search HTTP %d", status)
+	}
+	return normalizeList(js), nil
+}
+
+func (c *Client) Detail(ctx context.Context, comicID string) (*manga.ComicDetail, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	cacheKey := "pica:detail:" + comicID
+	if hit, ok := c.cache.Get(cacheKey); ok {
+		return hit.(*manga.ComicDetail), nil
+	}
+	status, js, err := c.call(ctx, http.MethodGet, "comics/"+url.PathEscape(comicID), nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica album HTTP %d", status)
+	}
+	data, _ := js["data"].(map[string]any)
+	cm, _ := data["comic"].(map[string]any)
+	if cm == nil || asString(cm["_id"]) == "" {
+		return nil, manga.ErrNotFound
+	}
+
+	var chapters []manga.ChapterItem
+	for epPage := 1; epPage <= 25; epPage++ {
+		st, ejs, err := c.call(ctx, http.MethodGet, fmt.Sprintf("comics/%s/eps?page=%d", url.PathEscape(comicID), epPage), nil, true)
+		if err != nil || st != http.StatusOK {
+			break
+		}
+		ed, _ := ejs["data"].(map[string]any)
+		eps, _ := ed["eps"].(map[string]any)
+		docs, _ := eps["docs"].([]any)
+		for _, raw := range docs {
+			em, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			ord := asInt(em["order"])
+			title := asString(em["title"])
+			if title == "" {
+				title = fmt.Sprintf("第 %d 话", ord)
+			}
+			chapters = append(chapters, manga.ChapterItem{
+				ID:    asString(em["_id"]),
+				Name:  title,
+				Index: ord,
+			})
+		}
+		totalPages := asInt(eps["pages"])
+		if totalPages <= 0 || epPage >= totalPages {
+			break
+		}
+	}
+
+	thumb, _ := cm["thumb"].(map[string]any)
+	author := asString(cm["author"])
+	var authors []string
+	if author != "" {
+		authors = []string{author}
+	}
+	detail := &manga.ComicDetail{
+		ID:          asString(cm["_id"]),
+		SourceID:    "pica",
+		Title:       asString(cm["title"]),
+		Author:      author,
+		Authors:     authors,
+		Tags:        asStringSlice(cm["categories"]),
+		Description: strings.TrimSpace(asString(cm["description"])),
+		CoverURL:    proxyImgURL(staticURL(thumb)),
+		Views:       asInt(cm["totalViews"]),
+		Likes:       asInt(cm["likesCount"]),
+		TotalPages:  asInt(cm["pagesCount"]),
+		Finished:    asBool(cm["finished"]),
+		IsFavorite:  asBool(cm["isFavourite"]),
+		Liked:       asBool(cm["isLiked"]) || asBool(cm["liked"]),
+		IsOneshot:   len(chapters) <= 1,
+		Chapters:    chapters,
+	}
+	c.cache.Set(cacheKey, detail, 120*time.Second)
+	return detail, nil
+}
+
+func (c *Client) Chapter(ctx context.Context, chapterID string) (*manga.ChapterPages, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	cacheKey := "pica:chapter:" + chapterID
+	if hit, ok := c.cache.Get(cacheKey); ok {
+		return hit.(*manga.ChapterPages), nil
+	}
+	var images []manga.PageImage
+	for page := 1; page <= 50; page++ {
+		st, js, err := c.call(ctx, http.MethodGet, fmt.Sprintf("eps/%s/pages?page=%d", url.PathEscape(chapterID), page), nil, true)
+		if err != nil {
+			return nil, err
+		}
+		if st != http.StatusOK {
+			break
+		}
+		data, _ := js["data"].(map[string]any)
+		pgs, _ := data["pages"].(map[string]any)
+		docs, _ := pgs["docs"].([]any)
+		for idx, raw := range docs {
+			pm, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			media, _ := pm["media"].(map[string]any)
+			rawU := staticURL(media)
+			if rawU == "" {
+				continue
+			}
+			name := asString(media["originalName"])
+			if name == "" {
+				name = fmt.Sprintf("%04d.jpg", len(images)+idx+1)
+			}
+			images = append(images, manga.PageImage{
+				Name:        name,
+				URL:         proxyImgURL(rawU),
+				ScrambleNum: 1,
+				RawURL:      rawU,
+			})
+		}
+		totalPages := asInt(pgs["pages"])
+		if totalPages <= 0 || page >= totalPages {
+			break
+		}
+	}
+	if len(images) == 0 {
+		return nil, manga.ErrNotFound
+	}
+	res := &manga.ChapterPages{
+		SourceID: "pica",
+		ID:       chapterID,
+		Scramble: false,
+		Images:   images,
+	}
+	c.cache.Set(cacheKey, res, 5*time.Minute)
+	return res, nil
+}
+
+/* ---------- Media Proxy & Cache ---------- */
+
+func (c *Client) ServeCover(_ context.Context, comicID string) ([]byte, string, error) {
+	return manga.PlaceholderCoverSVG("PICA", comicID), "image/svg+xml", nil
+}
+
+func (c *Client) ServePage(ctx context.Context, _, _, rawURL string) ([]byte, string, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !allowedImgHostRe.MatchString(u.Hostname()) {
+		return nil, "", fmt.Errorf("invalid pica media url")
+	}
+	h := sha256.Sum256([]byte(rawURL))
+	ext := strings.ToLower(filepath.Ext(u.Path))
+	if ext == "" || len(ext) > 5 {
+		ext = ".jpg"
+	}
+	cacheFile := filepath.Join(c.imgCacheDir, hex.EncodeToString(h[:16])+ext)
+	if raw, ct, ok := manga.ReadCachedImage(cacheFile); ok {
+		return raw, ct, nil
+	}
+
+	httpClient := c.proxy.HTTPClient(20 * time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("User-Agent", "okhttp/3.8.1")
+	req.Header.Set("Accept", "image/*")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		c.proxy.ReportResult(false)
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	buf, err := io.ReadAll(io.LimitReader(resp.Body, 12*1024*1024))
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("pica img HTTP %d", resp.StatusCode)
+	}
+	valid, ct := manga.IsValidImage(buf)
+	if !valid {
+		return nil, "", fmt.Errorf("pica img invalid image bytes")
+	}
+	c.proxy.ReportResult(true)
+	_ = manga.WriteCachedImage(cacheFile, buf)
+	return buf, ct, nil
+}
+
+/* ---------- Social: Comments / Favorite / Like ---------- */
+
+func (c *Client) Comments(ctx context.Context, comicID string, page int) (*manga.CommentPage, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	if page <= 0 {
+		page = 1
+	}
+	status, js, err := c.call(ctx, http.MethodGet, fmt.Sprintf("comics/%s/comments?page=%d", url.PathEscape(comicID), page), nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica comments HTTP %d", status)
+	}
+	data, _ := js["data"].(map[string]any)
+	cmts, _ := data["comments"].(map[string]any)
+	docs, _ := cmts["docs"].([]any)
+	items := make([]manga.CommentItem, 0, len(docs))
+	for _, raw := range docs {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		u, _ := cm["_user"].(map[string]any)
+		name := asString(u["name"])
+		if name == "" {
+			name = "匿名"
+		}
+		items = append(items, manga.CommentItem{
+			ID:      asString(cm["_id"]),
+			User:    name,
+			Level:   asInt(u["level"]),
+			Content: asString(cm["content"]),
+			Likes:   asInt(cm["likesCount"]),
+			At:      asString(cm["created_at"]),
+			Replies: asInt(cm["commentsCount"]),
+		})
+	}
+	pages := asInt(cmts["pages"])
+	if pages <= 0 {
+		pages = 1
+	}
+	return &manga.CommentPage{
+		Items: items,
+		Total: asInt(cmts["total"]),
+		Page:  asInt(cmts["page"]),
+		Pages: pages,
+	}, nil
+}
+
+func (c *Client) PostComment(ctx context.Context, comicID, content string) (string, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return "", err
+	}
+	status, js, err := c.call(ctx, http.MethodPost, fmt.Sprintf("comics/%s/comments", url.PathEscape(comicID)), map[string]string{
+		"content": strings.TrimSpace(content),
+	}, true)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("pica comment HTTP %d: %s", status, asString(js["message"]))
+	}
+	return "已发送", nil
+}
+
+func (c *Client) ToggleFavorite(ctx context.Context, comicID string) (*manga.SocialActionResult, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	status, js, err := c.call(ctx, http.MethodPost, fmt.Sprintf("comics/%s/favourite", url.PathEscape(comicID)), nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica favorite HTTP %d", status)
+	}
+	c.cache.DeletePrefix("pica:detail:" + comicID)
+	data, _ := js["data"].(map[string]any)
+	action := asString(data["action"])
+	fav := action == "favourite"
+	msg := "已取消收藏"
+	if fav {
+		msg = "已收藏"
+	}
+	return &manga.SocialActionResult{
+		IsFavorite: &fav,
+		Message:    msg,
+	}, nil
+}
+
+func (c *Client) ToggleLike(ctx context.Context, comicID string) (*manga.SocialActionResult, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	status, js, err := c.call(ctx, http.MethodPost, fmt.Sprintf("comics/%s/like", url.PathEscape(comicID)), nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica like HTTP %d", status)
+	}
+	c.cache.DeletePrefix("pica:detail:" + comicID)
+	data, _ := js["data"].(map[string]any)
+	action := asString(data["action"])
+	liked := action == "like"
+	msg := "已取消点赞"
+	if liked {
+		msg = "已点赞"
+	}
+	return &manga.SocialActionResult{
+		Liked:   &liked,
+		Message: msg,
+	}, nil
+}
+
+/* ---------- Account ---------- */
+
+func (c *Client) Account(ctx context.Context) (*manga.AccountStatus, error) {
+	c.mu.RLock()
+	sess := c.session
+	c.mu.RUnlock()
+	if sess == nil || sess.Token == "" {
+		return &manga.AccountStatus{
+			SourceID:    "pica",
+			LoggedIn:    false,
+			AccountHint: "邮箱 / 登录名",
+		}, nil
+	}
+	u := sess.Profile
+	if u == nil {
+		if st, js, err := c.call(ctx, http.MethodGet, "users/profile", nil, true); err == nil && st == http.StatusOK {
+			if data, ok := js["data"].(map[string]any); ok {
+				if user, ok := data["user"].(map[string]any); ok {
+					u = user
+					c.mu.Lock()
+					if c.session != nil {
+						c.session.Profile = user
+						c.saveSessionLocked()
+					}
+					c.mu.Unlock()
+				}
+			}
+		} else if err != nil {
+			if _, ok := err.(*manga.ErrAuthRequired); ok {
+				return &manga.AccountStatus{
+					SourceID:    "pica",
+					LoggedIn:    false,
+					AccountHint: "邮箱 / 登录名",
+				}, nil
+			}
+		}
+	}
+	var prof *manga.AccountProfile
+	if u != nil {
+		avatar, _ := u["avatar"].(map[string]any)
+		prof = &manga.AccountProfile{
+			UID:       asString(u["_id"]),
+			Username:  asString(u["name"]),
+			Email:     asString(u["email"]),
+			Level:     asInt(u["level"]),
+			LevelName: asString(u["title"]),
+			Exp:       asString(u["exp"]),
+			AvatarURL: proxyImgURL(staticURL(avatar)),
+			Slogan:    asString(u["slogan"]),
+		}
+	}
+	label := sess.Email
+	if prof != nil && prof.Username != "" {
+		label = prof.Username
+	}
+	return &manga.AccountStatus{
+		SourceID:     "pica",
+		LoggedIn:     true,
+		AccountHint:  "邮箱 / 登录名",
+		AccountLabel: label,
+		Profile:      prof,
+	}, nil
+}
+
+func (c *Client) Login(ctx context.Context, email, password string) (*manga.AccountStatus, error) {
+	status, js, err := c.call(ctx, http.MethodPost, "auth/sign-in", map[string]string{
+		"email":    strings.TrimSpace(email),
+		"password": password,
+	}, false)
+	if err != nil {
+		return nil, err
+	}
+	data, _ := js["data"].(map[string]any)
+	token := asString(data["token"])
+	if status != http.StatusOK || token == "" {
+		msg := asString(js["message"])
+		if msg == "" {
+			msg = asString(js["error"])
+		}
+		if msg == "" {
+			msg = fmt.Sprintf("PicACG 登录失败 (HTTP %d)", status)
+		}
+		return nil, &manga.ErrAuthRequired{Source: "pica", Message: msg}
+	}
+
+	c.mu.Lock()
+	c.session = &persistedSession{
+		Token: token,
+		Email: strings.TrimSpace(email),
+		At:    time.Now().UnixMilli(),
+	}
+	c.saveSessionLocked()
+	c.mu.Unlock()
+	c.cache.DeletePrefix("pica:")
+	return c.Account(ctx)
+}
+
+func (c *Client) Logout(_ context.Context) error {
+	c.mu.Lock()
+	c.session = nil
+	c.saveSessionLocked()
+	c.mu.Unlock()
+	c.cache.DeletePrefix("pica:")
+	return nil
+}
+
+func (c *Client) Favorites(ctx context.Context, page int, _ string) (*manga.FavoritesPage, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	if page <= 0 {
+		page = 1
+	}
+	status, js, err := c.call(ctx, http.MethodGet, fmt.Sprintf("users/favourite?page=%d", page), nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica favorites HTTP %d", status)
+	}
+	lp := normalizeList(js)
+	return &manga.FavoritesPage{
+		SourceID: "pica",
+		Items:    lp.Items,
+		Total:    lp.Total,
+		Page:     lp.Page,
+		Pages:    lp.Pages,
+		HasMore:  lp.HasMore,
+	}, nil
+}
+
+func (c *Client) History(_ context.Context, _ int) (*manga.ComicListPage, error) {
+	return nil, manga.ErrUnsupported
+}
+
+func (c *Client) Notifications(_ context.Context, _ int) ([]manga.NotificationItem, error) {
+	return nil, manga.ErrUnsupported
+}
+
+func (c *Client) ServeAvatar(_ context.Context, _ string) ([]byte, string, error) {
+	return nil, "", manga.ErrNotFound
+}
+
+/* ---------- Generic Helpers ---------- */
+
+func asString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case float64:
+		if x == float64(int64(x)) {
+			return strconv.FormatInt(int64(x), 10)
+		}
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(x)
+	default:
+		return ""
+	}
+}
+
+func asInt(v any) int {
+	switch x := v.(type) {
+	case float64:
+		return int(x)
+	case int:
+		return x
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(x))
+		return n
+	default:
+		return 0
+	}
+}
+
+func asBool(v any) bool {
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	return false
+}
+
+func asStringSlice(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, it := range arr {
+		if s := strings.TrimSpace(asString(it)); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}

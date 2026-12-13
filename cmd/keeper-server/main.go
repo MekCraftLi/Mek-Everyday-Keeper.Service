@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -15,6 +16,11 @@ import (
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/archive"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/energy"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga/clashproxy"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga/sources/jm"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga/sources/local"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga/sources/pica"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/version"
@@ -59,6 +65,24 @@ func main() {
 	defer energySvc.Close()
 	apiSrv.SetEnergyService(energySvc)
 	energySvc.Start(bgCtx)
+
+	if cfg.Manga.Enabled {
+		clashSel := clashproxy.New(clashproxy.Config{
+			SocketPath:       cfg.Manga.MihomoSocket,
+			Group:            cfg.Manga.MihomoGroup,
+			ProxyURL:         cfg.Manga.ProxyURL,
+			FallbackProxyURL: cfg.Manga.FallbackProxyURL,
+			ProbeInterval:    time.Duration(cfg.Manga.ProbeIntervalMin) * time.Minute,
+		})
+		mangaReg := manga.NewRegistry()
+		mangaReg.Register(jm.New(cfg.Manga.DataDir, clashSel))
+		mangaReg.Register(pica.New(cfg.Manga.DataDir, clashSel))
+		mangaReg.Register(local.New(cfg.Manga.LocalDir))
+		dlMgr := manga.NewDownloadManager(filepath.Join(cfg.Manga.DataDir, "library"), mangaReg)
+		mangaSvc := manga.NewService(cfg.Manga.DataDir, clashSel, mangaReg, dlMgr, cfg.Manga.RecordDB)
+		apiSrv.SetMangaService(mangaSvc)
+		mangaSvc.Start(bgCtx)
+	}
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.Listen,
 		Handler:           apiSrv.Handler(),
