@@ -71,6 +71,13 @@ type persistedSession struct {
 	At      int64          `json:"at"`
 }
 
+type albumSnapshot struct {
+	Tags       []string
+	Likes      int
+	Views      int
+	TotalPages int
+}
+
 // Client implements manga.Source + Category/Search/Account/Social/Line interfaces for JMComic2.
 type Client struct {
 	dataDir     string
@@ -87,6 +94,7 @@ type Client struct {
 	session   *persistedSession
 	imgFails  map[string]int
 	coverMiss map[string]time.Time
+	albumMeta map[string]albumSnapshot
 	coverSem  chan struct{}
 }
 
@@ -105,6 +113,7 @@ func New(dataDir string, proxy *clashproxy.Selector) *Client {
 		imgHost:     DefaultImgHosts[0],
 		imgFails:    make(map[string]int),
 		coverMiss:   make(map[string]time.Time),
+		albumMeta:   make(map[string]albumSnapshot),
 		coverSem:    make(chan struct{}, 6),
 	}
 	c.loadDiskState()
@@ -443,7 +452,7 @@ func coverPath(aid string) string {
 	return "/api/v1/manga/sources/jm/media/cover/" + url.PathEscape(aid)
 }
 
-func normalizeItem(m map[string]any) manga.ComicSummary {
+func (c *Client) normalizeItem(m map[string]any) manga.ComicSummary {
 	id := asString(m["id"])
 	author := asString(m["author"])
 	if author == "" {
@@ -451,29 +460,69 @@ func normalizeItem(m map[string]any) manga.ComicSummary {
 			author = strings.Join(arr, ", ")
 		}
 	}
-	var catTitle string
+	var catTitle, subCatTitle string
 	if catMap, ok := m["category"].(map[string]any); ok {
-		catTitle = asString(catMap["title"])
+		catTitle = strings.TrimSpace(asString(catMap["title"]))
 	}
 	if catTitle == "" {
-		catTitle = asString(m["category_title"])
+		catTitle = strings.TrimSpace(asString(m["category_title"]))
 	}
+	if subMap, ok := m["category_sub"].(map[string]any); ok {
+		subCatTitle = strings.TrimSpace(asString(subMap["title"]))
+	}
+
+	tags := asStringSlice(m["tags"])
+	likes := asInt(m["likes"])
+	views := asInt(m["total_views"])
+	pages := asInt(m["total_photos"])
+
+	// Enrich from cached album metadata if previously fetched.
+	c.mu.RLock()
+	snap, hasSnap := c.albumMeta[id]
+	c.mu.RUnlock()
+	if hasSnap {
+		if len(tags) == 0 && len(snap.Tags) > 0 {
+			tags = snap.Tags
+		}
+		if likes == 0 {
+			likes = snap.Likes
+		}
+		if views == 0 {
+			views = snap.Views
+		}
+		if pages == 0 {
+			pages = snap.TotalPages
+		}
+	}
+
+	// Ensure category & sub-category appear as baseline tags when upstream list omits full tags.
+	if len(tags) == 0 {
+		seen := map[string]bool{}
+		for _, t := range []string{catTitle, subCatTitle} {
+			if t != "" && !seen[t] {
+				seen[t] = true
+				tags = append(tags, t)
+			}
+		}
+	}
+
 	return manga.ComicSummary{
 		ID:        id,
 		SourceID:  "jm",
 		Title:     asString(m["name"]),
 		Author:    author,
 		Category:  catTitle,
-		Tags:      asStringSlice(m["tags"]),
+		Tags:      tags,
 		CoverURL:  coverPath(id),
-		Likes:     asInt(m["likes"]),
-		Views:     asInt(m["total_views"]),
+		Pages:     pages,
+		Likes:     likes,
+		Views:     views,
 		UpdatedAt: asString(m["update_at"]),
 		Finished:  true,
 	}
 }
 
-func normalizeItems(v any) []manga.ComicSummary {
+func (c *Client) normalizeItems(v any) []manga.ComicSummary {
 	arr, ok := v.([]any)
 	if !ok {
 		return []manga.ComicSummary{}
@@ -481,7 +530,7 @@ func normalizeItems(v any) []manga.ComicSummary {
 	out := make([]manga.ComicSummary, 0, len(arr))
 	for _, raw := range arr {
 		if m, ok := raw.(map[string]any); ok {
-			item := normalizeItem(m)
+			item := c.normalizeItem(m)
 			if item.ID != "" {
 				out = append(out, item)
 			}
@@ -526,7 +575,7 @@ func (c *Client) Home(ctx context.Context, page int) (*manga.HomeResponse, error
 					if !ok {
 						continue
 					}
-					items := normalizeItems(bm["content"])
+					items := c.normalizeItems(bm["content"])
 					if len(items) == 0 {
 						continue
 					}
@@ -552,7 +601,7 @@ func (c *Client) Home(ctx context.Context, page int) (*manga.HomeResponse, error
 			latestErr = err
 			return
 		}
-		latest = normalizeItems(r.Data)
+		latest = c.normalizeItems(r.Data)
 	}()
 
 	wg.Wait()
@@ -644,7 +693,7 @@ func (c *Client) Filter(ctx context.Context, category, subCategory, order string
 		return nil, err
 	}
 	dm, _ := r.Data.(map[string]any)
-	items := normalizeItems(dm["content"])
+	items := c.normalizeItems(dm["content"])
 	total := asInt(dm["total"])
 	pages := 1
 	if total > 0 {
@@ -678,7 +727,7 @@ func (c *Client) Search(ctx context.Context, query, order string, page int) (*ma
 		return nil, err
 	}
 	dm, _ := r.Data.(map[string]any)
-	items := normalizeItems(dm["content"])
+	items := c.normalizeItems(dm["content"])
 	total := asInt(dm["total"])
 	pages := 1
 	if total > 0 {
@@ -764,8 +813,19 @@ func (c *Client) Detail(ctx context.Context, comicID string) (*manga.ComicDetail
 		Liked:       asBool(dm["liked"]),
 		IsOneshot:   len(chapters) <= 1,
 		Chapters:    chapters,
-		Related:     normalizeItems(dm["related_list"]),
+		Related:     c.normalizeItems(dm["related_list"]),
 	}
+	c.mu.Lock()
+	if len(c.albumMeta) > 2000 {
+		c.albumMeta = make(map[string]albumSnapshot, 256)
+	}
+	c.albumMeta[detail.ID] = albumSnapshot{
+		Tags:       detail.Tags,
+		Likes:      detail.Likes,
+		Views:      detail.Views,
+		TotalPages: detail.TotalPages,
+	}
+	c.mu.Unlock()
 	c.cache.Set(cacheKey, detail, 90*time.Second)
 	return detail, nil
 }
@@ -1225,7 +1285,7 @@ func (c *Client) Favorites(ctx context.Context, page int, folder string) (*manga
 		return nil, err
 	}
 	dm, _ := r.Data.(map[string]any)
-	items := normalizeItems(dm["list"])
+	items := c.normalizeItems(dm["list"])
 	total := asInt(dm["total"])
 	pages := 1
 	if total > 0 {
@@ -1269,7 +1329,7 @@ func (c *Client) History(ctx context.Context, page int) (*manga.ComicListPage, e
 		return nil, err
 	}
 	dm, _ := r.Data.(map[string]any)
-	items := normalizeItems(dm["list"])
+	items := c.normalizeItems(dm["list"])
 	total := asInt(dm["total"])
 	pages := 1
 	if total > 0 {
