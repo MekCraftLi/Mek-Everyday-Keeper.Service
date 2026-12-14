@@ -31,6 +31,10 @@ type SourceCapabilities struct {
 	Categories    bool `json:"categories"`
 	CategoryCover bool `json:"category_cover"`
 	Search        bool `json:"search"`
+	Keywords      bool `json:"keywords"`
+	Leaderboard   bool `json:"leaderboard"`
+	Random        bool `json:"random"`
+	TagFilter     bool `json:"tag_filter"`
 	Account       bool `json:"account"`
 	Folders       bool `json:"folders"`
 	History       bool `json:"history"`
@@ -60,20 +64,41 @@ type SourceInfo struct {
 }
 
 type ComicSummary struct {
-	ID         string   `json:"id"`
-	SourceID   string   `json:"source_id"`
-	Title      string   `json:"title"`
-	Author     string   `json:"author,omitempty"`
-	Category   string   `json:"category,omitempty"`
-	Tags       []string `json:"tags,omitempty"`
-	CoverURL   string   `json:"cover_url"`
-	Pages      int      `json:"pages,omitempty"`
-	Episodes   int      `json:"episodes,omitempty"`
-	Likes      int      `json:"likes,omitempty"`
-	Views      int      `json:"views,omitempty"`
-	Finished   bool     `json:"finished,omitempty"`
-	UpdatedAt  string   `json:"updated_at,omitempty"`
-	Downloaded bool     `json:"downloaded,omitempty"`
+	ID               string   `json:"id"`
+	SourceID         string   `json:"source_id"`
+	Title            string   `json:"title"`
+	Author           string   `json:"author,omitempty"`
+	Category         string   `json:"category,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
+	CoverURL         string   `json:"cover_url"`
+	Pages            int      `json:"pages,omitempty"`
+	Episodes         int      `json:"episodes,omitempty"`
+	Likes            int      `json:"likes,omitempty"`
+	Views            int      `json:"views,omitempty"`
+	Rank             int      `json:"rank,omitempty"`
+	LeaderboardCount int      `json:"leaderboard_count,omitempty"`
+	Finished         bool     `json:"finished,omitempty"`
+	UpdatedAt        string   `json:"updated_at,omitempty"`
+	Downloaded       bool     `json:"downloaded,omitempty"`
+}
+
+// FilterParams carries general + source-extended listing filter parameters (category, tag, author, sort, etc.).
+type FilterParams struct {
+	Category    string
+	SubCategory string
+	Tag         string
+	Author      string
+	Uploader    string
+	CT          string
+	CA          string
+	Order       string
+	Page        int
+}
+
+type LeaderboardResponse struct {
+	SourceID string         `json:"source_id"`
+	Period   string         `json:"tt"`
+	Items    []ComicSummary `json:"items"`
 }
 
 type HomeBlock struct {

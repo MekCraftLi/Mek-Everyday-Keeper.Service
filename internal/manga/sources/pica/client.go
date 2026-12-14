@@ -42,13 +42,14 @@ type persistedSession struct {
 	At      int64          `json:"at"`
 }
 
-// Client implements manga.Source + Category/Search/Account/Social for PicACG.
+// Client implements manga.Source + Category/ExtendedFilter/Search/Keyword/Leaderboard/Random/Account/Social for PicACG.
 type Client struct {
 	dataDir     string
 	sessionPath string
 	imgCacheDir string
 	proxy       *clashproxy.Selector
 	cache       *manga.TTLCache
+	imgGate     chan struct{}
 
 	mu      sync.RWMutex
 	session *persistedSession
@@ -65,7 +66,8 @@ func New(dataDir string, proxy *clashproxy.Selector) *Client {
 		sessionPath: filepath.Join(sessDir, "pica.json"),
 		imgCacheDir: filepath.Join(dataDir, "cache", "pages", "pica"),
 		proxy:       proxy,
-		cache:       manga.NewTTLCache(512),
+		cache:       manga.NewTTLCache(1024),
+		imgGate:     make(chan struct{}, 6),
 	}
 	c.loadSession()
 	return c
@@ -101,6 +103,10 @@ func (c *Client) Capabilities() manga.SourceCapabilities {
 		Categories:    true,
 		CategoryCover: true,
 		Search:        true,
+		Keywords:      true,
+		Leaderboard:   true,
+		Random:        true,
+		TagFilter:     true,
 		Account:       true,
 		Folders:       false,
 		History:       false,
@@ -116,10 +122,9 @@ func (c *Client) Capabilities() manga.SourceCapabilities {
 
 func (c *Client) SortOptions() []manga.SortOption {
 	return []manga.SortOption{
-		{Value: "", Label: "默认排序"},
 		{Value: "dd", Label: "新到旧"},
 		{Value: "da", Label: "旧到新"},
-		{Value: "ld", Label: "最多喜欢"},
+		{Value: "ld", Label: "最多爱心"},
 		{Value: "vd", Label: "最多观看"},
 	}
 }
@@ -213,7 +218,8 @@ func (c *Client) call(ctx context.Context, method, pathAndQuery string, body any
 	req.Header.Set("signature", sig)
 	req.Header.Set("user-agent", "okhttp/3.8.1")
 	if body != nil {
-		req.Header.Set("content-type", "application/json")
+		// PicACG requires charset=UTF-8 on POST JSON bodies; omitting it triggers 429 (error 1023).
+		req.Header.Set("content-type", "application/json; charset=UTF-8")
 	}
 
 	c.mu.RLock()
@@ -281,6 +287,10 @@ func staticURL(media map[string]any) string {
 	p := strings.TrimLeft(asString(media["path"]), "/")
 	if fs == "" || p == "" {
 		return ""
+	}
+	// Avoid double /static (e.g. https://diwodiwo.xyz/static + every-see.jpg).
+	if strings.HasSuffix(strings.ToLower(fs), "/static") {
+		return fs + "/" + p
 	}
 	return fs + "/static/" + p
 }
@@ -361,7 +371,7 @@ func (c *Client) Home(ctx context.Context, page int) (*manga.HomeResponse, error
 		return hit.(*manga.HomeResponse), nil
 	}
 
-	status, js, err := c.call(ctx, http.MethodGet, fmt.Sprintf("comics?page=%d", page), nil, true)
+	status, js, err := c.call(ctx, http.MethodGet, fmt.Sprintf("comics?page=%d&s=dd", page), nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -447,33 +457,160 @@ func (c *Client) Categories(ctx context.Context) (*manga.CategoriesResponse, err
 	return res, nil
 }
 
-func (c *Client) Filter(ctx context.Context, category, _, order string, page int) (*manga.ComicListPage, error) {
-	if err := c.ensureLoggedIn(); err != nil {
-		return nil, err
-	}
+func buildListPath(params manga.FilterParams) string {
+	page := params.Page
 	if page <= 0 {
 		page = 1
 	}
-	cacheKey := fmt.Sprintf("pica:filter:%s:%s:%d", category, order, page)
+	qs := []string{fmt.Sprintf("page=%d", page)}
+	add := func(k, v string) {
+		v = strings.TrimSpace(v)
+		if v != "" {
+			qs = append(qs, k+"="+url.QueryEscape(v))
+		}
+	}
+	add("c", params.Category)
+	add("t", params.Tag)
+	add("a", params.Author)
+	add("f", params.Uploader)
+	add("ct", params.CT)
+	add("ca", params.CA)
+	switch strings.TrimSpace(params.Order) {
+	case "dd", "da", "ld", "vd":
+		qs = append(qs, "s="+strings.TrimSpace(params.Order))
+	default:
+		// If listing latest without category/tag/author, default to dd.
+		if strings.TrimSpace(params.Category) == "" && strings.TrimSpace(params.Tag) == "" && strings.TrimSpace(params.Author) == "" && strings.TrimSpace(params.Uploader) == "" {
+			qs = append(qs, "s=dd")
+		}
+	}
+	return "comics?" + strings.Join(qs, "&")
+}
+
+func (c *Client) FilterExtended(ctx context.Context, params manga.FilterParams) (*manga.ComicListPage, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	if params.Page <= 0 {
+		params.Page = 1
+	}
+	pathQ := buildListPath(params)
+	cacheKey := "pica:list:" + pathQ
 	if hit, ok := c.cache.Get(cacheKey); ok {
 		return hit.(*manga.ComicListPage), nil
 	}
-	sortParam := ""
-	switch order {
-	case "dd", "da", "ld", "vd":
-		sortParam = "&s=" + order
-	}
-	pathQ := fmt.Sprintf("comics?page=%d&c=%s%s", page, url.QueryEscape(category), sortParam)
 	status, js, err := c.call(ctx, http.MethodGet, pathQ, nil, true)
 	if err != nil {
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("pica filter HTTP %d", status)
+		return nil, fmt.Errorf("pica list HTTP %d", status)
 	}
 	res := normalizeList(js)
 	c.cache.Set(cacheKey, res, 60*time.Second)
 	return res, nil
+}
+
+func (c *Client) Filter(ctx context.Context, category, _, order string, page int) (*manga.ComicListPage, error) {
+	return c.FilterExtended(ctx, manga.FilterParams{
+		Category: category,
+		Order:    order,
+		Page:     page,
+	})
+}
+
+func (c *Client) Keywords(ctx context.Context) ([]string, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	if hit, ok := c.cache.Get("pica:keywords"); ok {
+		return hit.([]string), nil
+	}
+	status, js, err := c.call(ctx, http.MethodGet, "keywords", nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica keywords HTTP %d", status)
+	}
+	data, _ := js["data"].(map[string]any)
+	kws := asStringSlice(data["keywords"])
+	c.cache.Set("pica:keywords", kws, 10*time.Minute)
+	return kws, nil
+}
+
+func (c *Client) Leaderboard(ctx context.Context, period string) (*manga.LeaderboardResponse, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	tt := strings.ToUpper(strings.TrimSpace(period))
+	if tt != "H24" && tt != "D7" && tt != "D30" {
+		tt = "H24"
+	}
+	cacheKey := "pica:lb:" + tt
+	if hit, ok := c.cache.Get(cacheKey); ok {
+		return hit.(*manga.LeaderboardResponse), nil
+	}
+	status, js, err := c.call(ctx, http.MethodGet, fmt.Sprintf("comics/leaderboard?tt=%s&ct=VC", tt), nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica leaderboard HTTP %d", status)
+	}
+	data, _ := js["data"].(map[string]any)
+	rawComics, _ := data["comics"].([]any)
+	items := make([]manga.ComicSummary, 0, len(rawComics))
+	for i, raw := range rawComics {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		item := normalizeComic(cm)
+		item.Rank = i + 1
+		cnt := asInt(cm["leaderboardCount"])
+		if cnt == 0 {
+			cnt = asInt(cm["count"])
+		}
+		item.LeaderboardCount = cnt
+		items = append(items, item)
+	}
+	res := &manga.LeaderboardResponse{
+		SourceID: "pica",
+		Period:   tt,
+		Items:    items,
+	}
+	c.cache.Set(cacheKey, res, 2*time.Minute)
+	return res, nil
+}
+
+func (c *Client) Random(ctx context.Context) (*manga.ComicListPage, error) {
+	if err := c.ensureLoggedIn(); err != nil {
+		return nil, err
+	}
+	status, js, err := c.call(ctx, http.MethodGet, "comics/random", nil, true)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("pica random HTTP %d", status)
+	}
+	data, _ := js["data"].(map[string]any)
+	rawComics, _ := data["comics"].([]any)
+	items := make([]manga.ComicSummary, 0, len(rawComics))
+	for _, raw := range rawComics {
+		if cm, ok := raw.(map[string]any); ok {
+			items = append(items, normalizeComic(cm))
+		}
+	}
+	return &manga.ComicListPage{
+		SourceID: "pica",
+		Items:    items,
+		Total:    len(items),
+		Page:     1,
+		Pages:    1,
+		HasMore:  false,
+	}, nil
 }
 
 func (c *Client) Search(ctx context.Context, query, order string, page int) (*manga.ComicListPage, error) {
@@ -556,13 +693,14 @@ func (c *Client) Detail(ctx context.Context, comicID string) (*manga.ComicDetail
 	if author != "" {
 		authors = []string{author}
 	}
+	tags := mergeUniqueStrings(asStringSlice(cm["categories"]), asStringSlice(cm["tags"]))
 	detail := &manga.ComicDetail{
 		ID:          asString(cm["_id"]),
 		SourceID:    "pica",
 		Title:       asString(cm["title"]),
 		Author:      author,
 		Authors:     authors,
-		Tags:        asStringSlice(cm["categories"]),
+		Tags:        tags,
 		Description: strings.TrimSpace(asString(cm["description"])),
 		CoverURL:    proxyImgURL(staticURL(thumb)),
 		Views:       asInt(cm["totalViews"]),
@@ -649,42 +787,87 @@ func (c *Client) ServePage(ctx context.Context, _, _, rawURL string) ([]byte, st
 		return nil, "", fmt.Errorf("invalid pica media url")
 	}
 	h := sha256.Sum256([]byte(rawURL))
+	hashKey := hex.EncodeToString(h[:16])
 	ext := strings.ToLower(filepath.Ext(u.Path))
 	if ext == "" || len(ext) > 5 {
 		ext = ".jpg"
 	}
-	cacheFile := filepath.Join(c.imgCacheDir, hex.EncodeToString(h[:16])+ext)
+	cacheFile := filepath.Join(c.imgCacheDir, hashKey+ext)
+	if raw, ct, ok := manga.ReadCachedImage(cacheFile); ok {
+		return raw, ct, nil
+	}
+
+	negKey := "pica:img:neg:" + hashKey
+	if _, failedRecently := c.cache.Get(negKey); failedRecently {
+		return manga.PlaceholderCoverSVG("PICA", "no cover"), "image/svg+xml", nil
+	}
+
+	// Concurrency gate (max 6 concurrent upstream fetches).
+	if c.imgGate != nil {
+		select {
+		case c.imgGate <- struct{}{}:
+			defer func() { <-c.imgGate }()
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	}
+
+	// Re-check disk cache after acquiring gate in case another goroutine finished it.
 	if raw, ct, ok := manga.ReadCachedImage(cacheFile); ok {
 		return raw, ct, nil
 	}
 
 	httpClient := c.proxy.HTTPClient(20 * time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, "", err
+	backoffs := []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond, 750 * time.Millisecond}
+	for attempt := 0; attempt < len(backoffs); attempt++ {
+		if backoffs[attempt] > 0 {
+			timer := time.NewTimer(backoffs[attempt])
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, "", ctx.Err()
+			case <-timer.C:
+			}
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		req.Header.Set("User-Agent", "okhttp/3.8.1")
+		req.Header.Set("Accept", "image/*")
+
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			c.proxy.ReportResult(false)
+			continue
+		}
+		buf, readErr := io.ReadAll(io.LimitReader(resp.Body, 12*1024*1024))
+		resp.Body.Close()
+
+		if readErr != nil {
+			continue
+		}
+		if resp.StatusCode >= 500 {
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			// Definitive 4xx (e.g. 404 on broken upstream cover): negative cache 60s + placeholder.
+			c.cache.Set(negKey, true, 60*time.Second)
+			return manga.PlaceholderCoverSVG("PICA", "no cover"), "image/svg+xml", nil
+		}
+		valid, ct := manga.IsValidImage(buf)
+		if !valid {
+			c.cache.Set(negKey, true, 60*time.Second)
+			return manga.PlaceholderCoverSVG("PICA", "no cover"), "image/svg+xml", nil
+		}
+		c.proxy.ReportResult(true)
+		_ = manga.WriteCachedImage(cacheFile, buf)
+		return buf, ct, nil
 	}
-	req.Header.Set("User-Agent", "okhttp/3.8.1")
-	req.Header.Set("Accept", "image/*")
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		c.proxy.ReportResult(false)
-		return nil, "", err
-	}
-	defer resp.Body.Close()
-	buf, err := io.ReadAll(io.LimitReader(resp.Body, 12*1024*1024))
-	if err != nil {
-		return nil, "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("pica img HTTP %d", resp.StatusCode)
-	}
-	valid, ct := manga.IsValidImage(buf)
-	if !valid {
-		return nil, "", fmt.Errorf("pica img invalid image bytes")
-	}
-	c.proxy.ReportResult(true)
-	_ = manga.WriteCachedImage(cacheFile, buf)
-	return buf, ct, nil
+
+	c.cache.Set(negKey, true, 60*time.Second)
+	return manga.PlaceholderCoverSVG("PICA", "no cover"), "image/svg+xml", nil
 }
 
 /* ---------- Social: Comments / Favorite / Like ---------- */
@@ -997,6 +1180,25 @@ func asStringSlice(v any) []string {
 	out := make([]string, 0, len(arr))
 	for _, it := range arr {
 		if s := strings.TrimSpace(asString(it)); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func mergeUniqueStrings(groups ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, g := range groups {
+		for _, item := range g {
+			s := strings.TrimSpace(item)
+			if s == "" {
+				continue
+			}
+			if _, ok := seen[s]; ok {
+				continue
+			}
+			seen[s] = struct{}{}
 			out = append(out, s)
 		}
 	}

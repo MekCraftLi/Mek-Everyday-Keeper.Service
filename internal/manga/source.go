@@ -27,9 +27,29 @@ type CategorySource interface {
 	Filter(ctx context.Context, category, subCategory, order string, page int) (*ComicListPage, error)
 }
 
+// ExtendedFilterSource is an optional extension interface for sources supporting tag/author/uploader/latest filtering.
+type ExtendedFilterSource interface {
+	FilterExtended(ctx context.Context, params FilterParams) (*ComicListPage, error)
+}
+
 // SearchSource is an optional extension interface for sources supporting keyword/tag/author search.
 type SearchSource interface {
 	Search(ctx context.Context, query, order string, page int) (*ComicListPage, error)
+}
+
+// KeywordSource is an optional extension interface for sources exposing hot search keywords.
+type KeywordSource interface {
+	Keywords(ctx context.Context) ([]string, error)
+}
+
+// LeaderboardSource is an optional extension interface for sources exposing ranked leaderboards (e.g. H24/D7/D30).
+type LeaderboardSource interface {
+	Leaderboard(ctx context.Context, period string) (*LeaderboardResponse, error)
+}
+
+// RandomSource is an optional extension interface for sources exposing random comic discovery.
+type RandomSource interface {
+	Random(ctx context.Context) (*ComicListPage, error)
 }
 
 // AccountSource is an optional extension interface for sources with server-persisted user sessions.

@@ -22,6 +22,9 @@ func (s *Server) registerMangaRoutes() {
 
 	s.mux.HandleFunc("GET /api/v1/manga/sources/{src}/home", s.handleMangaHome)
 	s.mux.HandleFunc("GET /api/v1/manga/sources/{src}/categories", s.handleMangaCategories)
+	s.mux.HandleFunc("GET /api/v1/manga/sources/{src}/keywords", s.handleMangaKeywords)
+	s.mux.HandleFunc("GET /api/v1/manga/sources/{src}/leaderboard", s.handleMangaLeaderboard)
+	s.mux.HandleFunc("GET /api/v1/manga/sources/{src}/random", s.handleMangaRandom)
 	s.mux.HandleFunc("GET /api/v1/manga/sources/{src}/filter", s.handleMangaFilter)
 	s.mux.HandleFunc("GET /api/v1/manga/sources/{src}/search", s.handleMangaSearch)
 	s.mux.HandleFunc("GET /api/v1/manga/sources/{src}/comics/{id}", s.handleMangaDetail)
@@ -197,18 +200,102 @@ func (s *Server) handleMangaCategories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleMangaKeywords(w http.ResponseWriter, r *http.Request) {
+	src, ok := s.requireMangaSource(w, r)
+	if !ok {
+		return
+	}
+	ks, ok := src.(manga.KeywordSource)
+	if !ok {
+		writeMangaErr(w, manga.ErrUnsupported)
+		return
+	}
+	kws, err := ks.Keywords(r.Context())
+	if err != nil {
+		writeMangaErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"source_id": src.ID(),
+		"keywords":  kws,
+	})
+}
+
+func (s *Server) handleMangaLeaderboard(w http.ResponseWriter, r *http.Request) {
+	src, ok := s.requireMangaSource(w, r)
+	if !ok {
+		return
+	}
+	ls, ok := src.(manga.LeaderboardSource)
+	if !ok {
+		writeMangaErr(w, manga.ErrUnsupported)
+		return
+	}
+	tt := strings.TrimSpace(r.URL.Query().Get("tt"))
+	res, err := ls.Leaderboard(r.Context(), tt)
+	if err != nil {
+		writeMangaErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleMangaRandom(w http.ResponseWriter, r *http.Request) {
+	src, ok := s.requireMangaSource(w, r)
+	if !ok {
+		return
+	}
+	rs, ok := src.(manga.RandomSource)
+	if !ok {
+		writeMangaErr(w, manga.ErrUnsupported)
+		return
+	}
+	res, err := rs.Random(r.Context())
+	if err != nil {
+		writeMangaErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleMangaFilter(w http.ResponseWriter, r *http.Request) {
 	src, ok := s.requireMangaSource(w, r)
 	if !ok {
 		return
 	}
+	q := r.URL.Query()
+	order := strings.TrimSpace(q.Get("o"))
+	if order == "" {
+		order = strings.TrimSpace(q.Get("s"))
+	}
+	page := queryInt(r, "page", 1)
+
+	if efs, ok := src.(manga.ExtendedFilterSource); ok {
+		res, err := efs.FilterExtended(r.Context(), manga.FilterParams{
+			Category:    q.Get("c"),
+			SubCategory: q.Get("sub"),
+			Tag:         q.Get("t"),
+			Author:      q.Get("a"),
+			Uploader:    q.Get("f"),
+			CT:          q.Get("ct"),
+			CA:          q.Get("ca"),
+			Order:       order,
+			Page:        page,
+		})
+		if err != nil {
+			writeMangaErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
 	cs, ok := src.(manga.CategorySource)
 	if !ok {
 		writeMangaErr(w, manga.ErrUnsupported)
 		return
 	}
-	q := r.URL.Query()
-	res, err := cs.Filter(r.Context(), q.Get("c"), q.Get("sub"), q.Get("o"), queryInt(r, "page", 1))
+	res, err := cs.Filter(r.Context(), q.Get("c"), q.Get("sub"), order, page)
 	if err != nil {
 		writeMangaErr(w, err)
 		return
@@ -580,7 +667,11 @@ func (s *Server) handleMangaMediaProxy(w http.ResponseWriter, r *http.Request) {
 		writeMangaErr(w, err)
 		return
 	}
-	writeMedia(w, data, ct, 86400)
+	maxAge := 86400
+	if ct == "image/svg+xml" {
+		maxAge = 60
+	}
+	writeMedia(w, data, ct, maxAge)
 }
 
 func (s *Server) handleMangaMediaAvatar(w http.ResponseWriter, r *http.Request) {
