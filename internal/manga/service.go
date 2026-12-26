@@ -8,11 +8,12 @@ import (
 
 // Service bundles the extensible source Registry, Clash fastest-node selector, and offline DownloadManager.
 type Service struct {
-	Registry  *Registry
-	Proxy     *clashproxy.Selector
-	Downloads *DownloadManager
-	DataDir   string
-	RecordDB  bool
+	Registry   *Registry
+	Proxy      *clashproxy.Selector
+	Downloads  *DownloadManager
+	Translator *TitleTranslator
+	DataDir    string
+	RecordDB   bool
 }
 
 func NewService(dataDir string, proxy *clashproxy.Selector, registry *Registry, downloads *DownloadManager, recordDB bool) *Service {

@@ -95,6 +95,49 @@ func BuildTimeline(events []model.WindowEvent, mergeGapMs, minDurationMs int64) 
 	return filtered
 }
 
+// ClampEventsToRange trims events that overlap [fromMs, toMs] down to the queried range.
+// Window events returned by range queries are not clipped by SQL, so without this a
+// cross-midnight block would leak time from an adjacent day/week into the timeline.
+func ClampEventsToRange(events []model.WindowEvent, fromMs, toMs int64) []model.WindowEvent {
+	if toMs < fromMs {
+		return []model.WindowEvent{}
+	}
+	out := make([]model.WindowEvent, 0, len(events))
+	for _, ev := range events {
+		start, end := ev.StartAt, ev.EndAt
+		if end < start {
+			end = start
+		}
+		if end <= fromMs || start >= toMs {
+			continue
+		}
+		if start < fromMs {
+			start = fromMs
+		}
+		if end > toMs {
+			end = toMs
+		}
+		if start == ev.StartAt && end == ev.EndAt {
+			out = append(out, ev)
+			continue
+		}
+		clipped := ev
+		clipped.StartAt = start
+		clipped.EndAt = end
+		origSpan := ev.EndAt - ev.StartAt
+		if origSpan > 0 && ev.DurationMs > 0 {
+			clipped.DurationMs = ev.DurationMs * (end - start) / origSpan
+		} else {
+			clipped.DurationMs = end - start
+		}
+		if clipped.DurationMs <= 0 {
+			clipped.DurationMs = end - start
+		}
+		out = append(out, clipped)
+	}
+	return out
+}
+
 func sameContext(b *TimelineBlock, ev *model.WindowEvent) bool {
 	return b.DeviceID == ev.DeviceID &&
 		b.ProcessName == ev.ProcessName &&

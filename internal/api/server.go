@@ -8,11 +8,14 @@ import (
 	"time"
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/archive"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/camera"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/energy"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/events"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/fleet"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/model"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/routers"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/rules"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
@@ -26,6 +29,9 @@ type Server struct {
 	assetStore     *assets.Store
 	archiver       *archive.Manager
 	energySvc      *energy.Service
+	cameraSvc      *camera.Service
+	routersSvc     *routers.Service
+	fleetSvc       *fleet.Service
 	mangaSvc       *manga.Service
 	thumbCache     *assets.ThumbCache
 	ruleEngine     *rules.Engine
@@ -34,10 +40,11 @@ type Server struct {
 	startedAt      time.Time
 	mux            *http.ServeMux
 
-	statusMu      sync.Mutex
-	statusCounts  model.StatusCounts
-	statusCached  bool
-	statusCacheAt time.Time
+	statusMu        sync.Mutex
+	statusRefreshMu sync.Mutex
+	statusCounts    model.StatusCounts
+	statusCached    bool
+	statusCacheAt   time.Time
 }
 
 func NewServer(cfg config.Config, db *sqlite.DB, assetStore *assets.Store) *Server {
@@ -68,10 +75,21 @@ func (s *Server) SetRuleEngine(eng *rules.Engine) {
 	s.ruleEngine = eng
 }
 
+func (s *Server) Bus() *events.Bus {
+	return s.bus
+}
+
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/status", s.handleStatus)
 	s.mux.HandleFunc("GET /api/v1/net/probe", s.handleNetProbeGet)
 	s.mux.HandleFunc("POST /api/v1/net/probe", s.handleNetProbePost)
+
+	// Mek-Net multi-link observability endpoints
+	s.mux.HandleFunc("GET /api/v1/net/links/overview", s.handleNetLinksOverview)
+	s.mux.HandleFunc("GET /api/v1/net/links/series", s.handleNetLinksSeries)
+	s.mux.HandleFunc("GET /api/v1/net/links/benchmarks", s.handleNetLinksBenchmarks)
+	s.mux.HandleFunc("GET /api/v1/net/links/events", s.handleNetLinksEvents)
+	s.mux.HandleFunc("GET /api/v1/net/links/diagnostics", s.handleNetLinksDiagnostics)
 	s.mux.HandleFunc("POST /api/v1/ingest/events", s.handleIngestEvents)
 	s.mux.HandleFunc("POST /api/v1/ingest/metrics", s.handleIngestMetrics)
 	s.mux.HandleFunc("HEAD /api/v1/ingest/assets", s.handleHeadAsset)
@@ -108,6 +126,8 @@ func (s *Server) registerRoutes() {
 	// Unified Electricity Meter & Midea AC endpoints
 	s.mux.HandleFunc("GET /api/v1/energy/overview", s.handleEnergyOverview)
 	s.mux.HandleFunc("GET /api/v1/energy/ac/detail", s.handleEnergyAcDetail)
+	s.mux.HandleFunc("GET /api/v1/energy/ac/model", s.handleEnergyAcModel)
+	s.mux.HandleFunc("POST /api/v1/energy/ac/feedback", s.handleEnergyAcFeedback)
 	s.mux.HandleFunc("POST /api/v1/energy/sample", s.handleEnergySample)
 	s.mux.HandleFunc("POST /api/v1/energy/ac/sample", s.handleEnergyAcSample)
 	s.mux.HandleFunc("POST /api/v1/energy/test-notify", s.handleEnergyTestNotify)
@@ -117,8 +137,30 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/energy/export.csv", s.handleEnergyExportCSV)
 	s.mux.HandleFunc("GET /api/v1/energy/ac/export.csv", s.handleEnergyAcExportCSV)
 
+	// BK7252NL Wi-Fi Camera hourly snapshot & IR control endpoints
+	s.mux.HandleFunc("GET /api/v1/camera/overview", s.handleCameraOverview)
+	s.mux.HandleFunc("GET /api/v1/camera/battery", s.handleCameraBattery)
+	s.mux.HandleFunc("GET /api/v1/camera/stream", s.handleCameraStream)
+	s.mux.HandleFunc("POST /api/v1/camera/video", s.handleCameraSynthesizeVideo)
+	s.mux.HandleFunc("GET /api/v1/camera/video.mp4", s.handleCameraVideoFile)
+	s.mux.HandleFunc("POST /api/v1/camera/probe", s.handleCameraProbe)
+	s.mux.HandleFunc("POST /api/v1/camera/capture", s.handleCameraCapture)
+	s.mux.HandleFunc("POST /api/v1/camera/push", s.handleCameraPush)
+	s.mux.HandleFunc("POST /api/v1/camera/control", s.handleCameraControl)
+	s.mux.HandleFunc("GET /api/v1/camera/config", s.handleCameraGetConfig)
+	s.mux.HandleFunc("PUT /api/v1/camera/config", s.handleCameraPutConfig)
+
+	// OpenWrt / Linux Router resource telemetry endpoints
+	s.mux.HandleFunc("GET /api/v1/routers/overview", s.handleRoutersOverview)
+	s.mux.HandleFunc("POST /api/v1/routers/probe", s.handleRoutersProbe)
+	s.mux.HandleFunc("GET /api/v1/routers/config", s.handleRoutersGetConfig)
+	s.mux.HandleFunc("PUT /api/v1/routers/config", s.handleRoutersPutConfig)
+
 	// Extensible multi-source Manga proxy & local library endpoints
 	s.registerMangaRoutes()
+
+	// Unified Fleet Spec Maintainer & Public 3-Tier Storage Gateway endpoints
+	s.registerFleetRoutes()
 }
 
 func (s *Server) Handler() http.Handler {
@@ -134,7 +176,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	const statusCacheTTL = 5 * time.Second
+	const statusCacheTTL = 60 * time.Second
 	now := time.Now()
 	s.statusMu.Lock()
 	cached := s.statusCached && now.Sub(s.statusCacheAt) < statusCacheTTL
@@ -142,17 +184,29 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	s.statusMu.Unlock()
 
 	if !cached {
-		fresh, err := s.db.GetStatusCounts(r.Context())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "db_error", err.Error())
-			return
-		}
+		s.statusRefreshMu.Lock()
+		// Double-check after acquiring refresh lock to prevent concurrent full-table scans.
+		now = time.Now()
 		s.statusMu.Lock()
-		s.statusCounts = fresh
-		s.statusCached = true
-		s.statusCacheAt = time.Now()
-		counts = fresh
+		cached = s.statusCached && now.Sub(s.statusCacheAt) < statusCacheTTL
+		counts = s.statusCounts
 		s.statusMu.Unlock()
+
+		if !cached {
+			fresh, err := s.db.GetStatusCounts(r.Context())
+			if err != nil {
+				s.statusRefreshMu.Unlock()
+				writeError(w, http.StatusInternalServerError, "db_error", err.Error())
+				return
+			}
+			s.statusMu.Lock()
+			s.statusCounts = fresh
+			s.statusCached = true
+			s.statusCacheAt = time.Now()
+			counts = fresh
+			s.statusMu.Unlock()
+		}
+		s.statusRefreshMu.Unlock()
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

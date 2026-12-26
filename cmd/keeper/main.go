@@ -30,6 +30,9 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	baseURL := envOr("KEEPER_URL", "http://127.0.0.1:8780")
 	token := os.Getenv("KEEPER_AUTH_TOKEN")
+	if token == "" {
+		token = loadDefaultTokenFromEnvFile()
+	}
 
 	// Extract global --url / --token flags appearing before subcommand.
 	for len(args) > 0 {
@@ -85,10 +88,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdAsset(ctx, cli, args[1:], stdout)
 	case "archive":
 		err = cmdArchive(ctx, cli, args[1:], stdout)
+	case "manga":
+		// Manga sync/download walk rate-limited upstreams, so give the whole family a
+		// longer deadline than the shared 30s context above.
+		mctx, mcancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer mcancel()
+		err = cmdManga(mctx, cli, args[1:], stdout)
 	case "watch":
 		err = cmdWatch(cli, args[1:], stdout)
 	case "migrate-power-meter":
 		err = cmdMigratePowerMeter(ctx, args[1:], stdout)
+	case "fleet":
+		fctx, fcancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer fcancel()
+		err = cmdFleet(fctx, cli, args[1:], stdout)
+	case "storage":
+		sctx, scancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer scancel()
+		err = cmdStorage(sctx, cli, args[1:], stdout)
+	case "env":
+		ectx, ecancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer ecancel()
+		err = cmdEnv(ectx, cli, args[1:], stdout)
 	case "mcp":
 		err = mcp.ServeStdio(context.Background(), cli, os.Stdin, stdout)
 	default:
@@ -125,6 +146,10 @@ Commands:
   rules apply [--from ...] [--to ...] [--rules-file path] [--dry-run] [--json]
   asset get|restore ...
   archive status|run ...
+  manga schema|sources|categories|search|detail|favorites|categorize|sync|download|downloads ...
+  fleet overview|nodes|services|domains|projects|toolchains|discovery|manifest|audit|watchdog|probe|sync-node|sync-domains|service|logs|net ...
+  storage overview|list|put|get|backup|hygiene ...
+  env list|show|use|run ...
   watch [--events window,idle,session,journal,asset] [--jsonl]
   migrate-power-meter --from <meter.db> --db <keeper.db> [--json]
   mcp

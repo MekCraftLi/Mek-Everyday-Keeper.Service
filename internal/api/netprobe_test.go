@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -76,7 +77,14 @@ func TestNetProbeEndpointsWithMockTailscaleSocket(t *testing.T) {
 		t.Fatalf("new asset store: %v", err)
 	}
 
-	sockPath := filepath.Join(tmp, "tailscaled.sock")
+	// Unix socket paths are capped at ~108 bytes, which t.TempDir() can exceed under a
+	// deep TMPDIR, so the listening socket gets its own short scratch directory.
+	sockDir, err := os.MkdirTemp("", "tsprobe")
+	if err != nil {
+		t.Fatalf("mkdir socket dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "ts.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		t.Fatalf("listen unix: %v", err)

@@ -16,21 +16,22 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/lanprobe"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/sshtunnel"
 )
 
 const (
-	msgHandshakeReq   = 0x00
-	msgHandshakeResp  = 0x01
-	msgEncryptedResp  = 0x03
-	msgEncryptedReq   = 0x06
-	queryStatusHex    = "aa20ac00000000000303418100ff0000000000000000000000000000000001abc1"
-	queryNewProtoHex  = "aa22ac00000000000303b10a420018001500170033024b000a000900cd002c020284d7"
-	queryPowerHex     = "aa11ac00000000000303412101440001098c"
+	msgHandshakeReq  = 0x00
+	msgHandshakeResp = 0x01
+	msgEncryptedResp = 0x03
+	msgEncryptedReq  = 0x06
+	queryStatusHex   = "aa20ac00000000000303418100ff0000000000000000000000000000000001abc1"
+	queryNewProtoHex = "aa22ac00000000000303b10a420018001500170033024b000a000900cd002c020284d7"
+	queryPowerHex    = "aa11ac00000000000303412101440001098c"
 )
 
 var (
@@ -50,20 +51,20 @@ type AcQueryError struct {
 func (e *AcQueryError) Error() string { return e.Message }
 
 type AcReading struct {
-	DeviceName      string
-	IPAddress       string
-	PowerOn         *bool
-	Mode            *int64
-	ModeName        *string
-	TargetTemp      *float64
-	IndoorTemp      *float64
-	OutdoorTemp     *float64
-	FanSpeed        *int64
-	EcoMode         *bool
-	AuxHeating      *bool
-	RealtimePowerW  *float64
-	TotalEnergyKwh  *float64
-	RawAttributes   map[string]any
+	DeviceName     string
+	IPAddress      string
+	PowerOn        *bool
+	Mode           *int64
+	ModeName       *string
+	TargetTemp     *float64
+	IndoorTemp     *float64
+	OutdoorTemp    *float64
+	FanSpeed       *int64
+	EcoMode        *bool
+	AuxHeating     *bool
+	RealtimePowerW *float64
+	TotalEnergyKwh *float64
+	RawAttributes  map[string]any
 }
 
 func acModeName(powerOn *bool, mode *int64) *string {
@@ -530,140 +531,29 @@ func queryAcEndpoint(ctx context.Context, cfg map[string]any, host string, port 
 }
 
 type PersistentTunnel struct {
-	mu         sync.Mutex
-	cmd        *exec.Cmd
-	doneCh     chan struct{}
-	target     string
-	remoteIP   string
-	remotePort int
-	localPort  int
+	inner *sshtunnel.PersistentTunnel
 }
 
 func NewPersistentTunnel() *PersistentTunnel {
-	return &PersistentTunnel{}
+	return &PersistentTunnel{
+		inner: sshtunnel.New(sshtunnel.Options{
+			KeyDirs: []string{"/data/energy/ssh", "./data/energy/ssh"},
+		}),
+	}
 }
 
 func (t *PersistentTunnel) Close() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.closeLocked()
-}
-
-func (t *PersistentTunnel) closeLocked() {
-	if t.cmd != nil && t.cmd.Process != nil {
-		_ = t.cmd.Process.Kill()
+	if t != nil && t.inner != nil {
+		t.inner.Close()
 	}
-	if t.doneCh != nil {
-		select {
-		case <-t.doneCh:
-		case <-time.After(2 * time.Second):
-		}
-	}
-	t.cmd = nil
-	t.doneCh = nil
-	t.target = ""
-	t.remoteIP = ""
-	t.remotePort = 0
-	t.localPort = 0
-}
-
-func (t *PersistentTunnel) isAliveLocked() bool {
-	if t.cmd == nil || t.cmd.Process == nil || t.doneCh == nil {
-		return false
-	}
-	select {
-	case <-t.doneCh:
-		return false
-	default:
-	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(t.localPort)), 400*time.Millisecond)
-	if err != nil {
-		return false
-	}
-	_ = conn.Close()
-	return true
 }
 
 func (t *PersistentTunnel) Ensure(target, remoteIP string, remotePort, connectTimeout int) (string, int, *AcQueryError) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	if t.isAliveLocked() && t.target == target && t.remoteIP == remoteIP && t.remotePort == remotePort && t.localPort > 0 {
-		return "127.0.0.1", t.localPort, nil
-	}
-	t.closeLocked()
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	host, localPort, err := t.inner.Ensure(target, remoteIP, remotePort, connectTimeout)
 	if err != nil {
-		return "", 0, &AcQueryError{Message: fmt.Sprintf("分配本地端口失败: %v", err), ErrorType: "host_offline"}
+		return "", 0, &AcQueryError{Message: fmt.Sprintf("SSH 隧道建立失败：%v", err), ErrorType: "host_offline"}
 	}
-	localPort := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-
-	forward := fmt.Sprintf("127.0.0.1:%d:%s:%d", localPort, remoteIP, remotePort)
-	args := []string{
-		"-o", "BatchMode=yes",
-		"-o", "ExitOnForwardFailure=yes",
-		"-o", fmt.Sprintf("ConnectTimeout=%d", connectTimeout),
-		"-o", "ServerAliveInterval=15",
-		"-o", "ServerAliveCountMax=2",
-		"-o", "StrictHostKeyChecking=accept-new",
-	}
-	for _, dir := range []string{"/data/energy/ssh", "./data/energy/ssh"} {
-		if fileExists(dir + "/id_ed25519") {
-			args = append(args, "-i", dir+"/id_ed25519")
-		}
-		if fileExists(dir + "/known_hosts") {
-			args = append(args, "-o", "UserKnownHostsFile="+dir+"/known_hosts")
-		}
-		if fileExists(dir + "/id_ed25519") {
-			break
-		}
-	}
-	args = append(args, "-N", "-L", forward, target)
-	cmd := exec.Command("ssh", args...)
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
-	if err := cmd.Start(); err != nil {
-		return "", 0, &AcQueryError{Message: fmt.Sprintf("启动 ssh 失败: %v", err), ErrorType: "host_offline"}
-	}
-
-	doneCh := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(doneCh)
-	}()
-
-	deadline := time.Now().Add(time.Duration(connectTimeout+2) * time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case <-doneCh:
-			detail := strings.TrimSpace(stderrBuf.String())
-			if detail == "" {
-				detail = "目标主机离线或拒绝连接"
-			}
-			return "", 0, &AcQueryError{Message: fmt.Sprintf("SSH 隧道建立失败：%s", detail), ErrorType: "host_offline"}
-		default:
-		}
-		if c, derr := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort)), 200*time.Millisecond); derr == nil {
-			_ = c.Close()
-			t.cmd = cmd
-			t.doneCh = doneCh
-			t.target = target
-			t.remoteIP = remoteIP
-			t.remotePort = remotePort
-			t.localPort = localPort
-			return "127.0.0.1", localPort, nil
-		}
-		time.Sleep(120 * time.Millisecond)
-	}
-
-	_ = cmd.Process.Kill()
-	select {
-	case <-doneCh:
-	case <-time.After(2 * time.Second):
-	}
-	return "", 0, &AcQueryError{Message: "SSH 隧道等待绑定本地端口超时（客户端主机可能离线）", ErrorType: "host_offline"}
+	return host, localPort, nil
 }
 
 func loadAcConfigMap(acPath string) (map[string]any, *AcQueryError) {
@@ -779,6 +669,8 @@ func QueryAcWithTunnel(ctx context.Context, tunnel *PersistentTunnel, acPath str
 	if ct := ParseNumber(transport["connect_timeout"]); ct != nil && int(*ct) > 0 {
 		connectTimeout = int(*ct)
 	}
+	probeRange, _ := cfg["probe_range"].(string)
+	probeCandidates := lanprobe.FilterRemaining(lanprobe.ExpandIPRange(probeRange), candidates)
 
 	if mode == "direct" {
 		if tunnel != nil {
@@ -792,6 +684,16 @@ func QueryAcWithTunnel(ctx context.Context, tunnel *PersistentTunnel, acPath str
 				return buildAcReading(cfg, ip, attrs), nil
 			}
 			lastErr = err
+		}
+		if len(probeCandidates) > 0 {
+			for _, ip := range lanprobe.ProbeDirect(ctx, probeCandidates, port, 1200*time.Millisecond) {
+				attrs, err := queryAcEndpoint(ctx, cfg, ip, port)
+				if err == nil {
+					saveUpdatedAcIP(cfg, acPath, ip)
+					return buildAcReading(cfg, ip, attrs), nil
+				}
+				lastErr = err
+			}
 		}
 		msg := ""
 		if lastErr != nil {
@@ -824,10 +726,7 @@ func QueryAcWithTunnel(ctx context.Context, tunnel *PersistentTunnel, acPath str
 		}
 
 		// Fast path if persistent tunnel already points to a reachable candidate.
-		tunnel.mu.Lock()
-		prevAlive := tunnel.isAliveLocked()
-		prevTarget, prevIP, prevPort := tunnel.target, tunnel.remoteIP, tunnel.remotePort
-		tunnel.mu.Unlock()
+		prevTarget, prevIP, prevPort, prevAlive := tunnel.inner.LastTarget()
 		if prevAlive && prevPort == port && prevTarget != "" && prevIP != "" {
 			if lh, lp, err := tunnel.Ensure(prevTarget, prevIP, port, connectTimeout); err == nil {
 				if attrs, qerr := queryAcEndpoint(ctx, cfg, lh, lp); qerr == nil {
@@ -873,8 +772,37 @@ func QueryAcWithTunnel(ctx context.Context, tunnel *PersistentTunnel, acPath str
 				ErrorType: "host_offline",
 			}
 		}
+		if len(probeCandidates) > 0 {
+			for _, target := range targets {
+				openIPs, perr := lanprobe.ProbeViaSSH(ctx, target, probeCandidates, port, connectTimeout, 1500*time.Millisecond)
+				if perr != nil {
+					continue
+				}
+				for _, ip := range openIPs {
+					lh, lp, terr := tunnel.Ensure(target, ip, port, connectTimeout)
+					if terr != nil {
+						lastErr = terr
+						tunnel.Close()
+						continue
+					}
+					attrs, qerr := queryAcEndpoint(ctx, cfg, lh, lp)
+					if qerr == nil {
+						saveUpdatedAcIP(cfg, acPath, ip)
+						return buildAcReading(cfg, ip, attrs), nil
+					}
+					lastErr = qerr
+					tunnel.Close()
+				}
+				if len(openIPs) > 0 {
+					break
+				}
+			}
+			if lastErr != nil {
+				detail = lastErr.Message
+			}
+		}
 		return nil, &AcQueryError{
-			Message:   fmt.Sprintf("已连上跳板机，但无法读取空调（尝试了 %s）：%s", strings.Join(candidates, ", "), detail),
+			Message:   fmt.Sprintf("已连上跳板机，但无法读取空调（尝试了 %s，并探测了 %d 个 DHCP 地址）：%s", strings.Join(candidates, ", "), len(probeCandidates), detail),
 			ErrorType: "ac_connect_failed",
 		}
 	}

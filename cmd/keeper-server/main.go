@@ -14,13 +14,16 @@ import (
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/api"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/archive"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/camera"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/energy"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/fleet"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga/clashproxy"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga/sources/jm"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga/sources/local"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga/sources/pica"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/routers"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/version"
@@ -61,10 +64,45 @@ func main() {
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	defer bgCancel()
+	db.StartMaintenanceLoop(bgCtx, sqlite.DefaultMaintenancePolicy())
 	energySvc := energy.NewService(db, cfg.Storage.EnergyDir)
 	defer energySvc.Close()
 	apiSrv.SetEnergyService(energySvc)
 	energySvc.Start(bgCtx)
+
+	cameraSvc := camera.NewService(db, assetStore, cfg.Storage.CameraDir)
+	defer cameraSvc.Close()
+	apiSrv.SetCameraService(cameraSvc)
+	cameraSvc.Start(bgCtx)
+
+	routersSvc := routers.NewService(db, cfg.Storage.RoutersDir)
+	defer routersSvc.Close()
+	apiSrv.SetRoutersService(routersSvc)
+
+	var fleetSvc *fleet.Service
+	if cfg.Fleet.Enabled {
+		fCfg := fleet.Config{
+			FleetDir:          cfg.Fleet.FleetDir,
+			ManifestPath:      cfg.Fleet.ManifestPath,
+			ContextJSONPath:   cfg.Fleet.ContextJSONPath,
+			DataDir:           cfg.Fleet.DataDir,
+			AuditLogPath:      cfg.Fleet.AuditLogPath,
+			PollInterval:      time.Duration(cfg.Fleet.PollIntervalSec) * time.Second,
+			SSHTimeout:        time.Duration(cfg.Fleet.SSHTimeoutSec) * time.Second,
+			MekNetBin:         cfg.Fleet.MekNetBin,
+			MekNetNoProxyPath: cfg.Fleet.MekNetNoProxyPath,
+		}
+		fleetSvc, err = fleet.NewService(fCfg, db, apiSrv.Bus())
+		if err != nil {
+			log.Fatalf("init fleet service: %v", err)
+		}
+		defer fleetSvc.Close()
+		apiSrv.SetFleetService(fleetSvc)
+		fleetSvc.Start(bgCtx)
+		log.Printf("fleet spec maintainer & public services enabled (dir=%s, router polling unified)", cfg.Fleet.FleetDir)
+	} else {
+		routersSvc.Start(bgCtx)
+	}
 
 	if cfg.Manga.Enabled {
 		clashSel := clashproxy.New(clashproxy.Config{
@@ -80,6 +118,7 @@ func main() {
 		mangaReg.Register(local.New(cfg.Manga.LocalDir))
 		dlMgr := manga.NewDownloadManager(filepath.Join(cfg.Manga.DataDir, "library"), mangaReg)
 		mangaSvc := manga.NewService(cfg.Manga.DataDir, clashSel, mangaReg, dlMgr, cfg.Manga.RecordDB)
+		mangaSvc.Translator = manga.NewTitleTranslator(cfg.Manga)
 		apiSrv.SetMangaService(mangaSvc)
 		mangaSvc.Start(bgCtx)
 	}

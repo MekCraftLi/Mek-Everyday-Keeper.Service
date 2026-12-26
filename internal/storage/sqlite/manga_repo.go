@@ -72,6 +72,7 @@ type ListLocalMangaFavoritesFilter struct {
 	CategoryID string
 	SourceID   string
 	Query      string
+	Sort       string
 	Page       int
 	Limit      int
 }
@@ -84,6 +85,80 @@ type ListLocalMangaFavoritesResult struct {
 	Page       int                   `json:"page"`
 	Pages      int                   `json:"pages"`
 	HasMore    bool                  `json:"has_more"`
+}
+
+type ReadingProgressChapter struct {
+	ChapterID    string `json:"chapter_id"`
+	ChapterTitle string `json:"chapter_title"`
+	PageIndex    int    `json:"page_index"`
+	TotalPages   int    `json:"total_pages"`
+	LastReadAtMs int64  `json:"last_read_at_ms"`
+	IsRead       bool   `json:"is_read"`
+}
+
+type MangaReadingProgress struct {
+	SourceID     string                   `json:"source_id"`
+	ComicID      string                   `json:"comic_id"`
+	MangaID      string                   `json:"manga_id"`
+	Title        string                   `json:"title,omitempty"`
+	InLibrary    bool                     `json:"in_library"`
+	ChapterID    string                   `json:"chapter_id"`
+	ChapterTitle string                   `json:"chapter_title"`
+	PageIndex    int                      `json:"page_index"`
+	TotalPages   int                      `json:"total_pages"`
+	LastReadAtMs int64                    `json:"last_read_at_ms"`
+	ReadingMode  string                   `json:"reading_mode"`
+	Chapters     []ReadingProgressChapter `json:"chapters"`
+}
+
+type MangaReadingHistoryItem struct {
+	SourceID     string `json:"source_id"`
+	ComicID      string `json:"comic_id"`
+	MangaID      string `json:"manga_id"`
+	Title        string `json:"title"`
+	Author       string `json:"author,omitempty"`
+	CoverURL     string `json:"cover_url,omitempty"`
+	InLibrary    bool   `json:"in_library"`
+	ChapterID    string `json:"chapter_id"`
+	ChapterTitle string `json:"chapter_title"`
+	PageIndex    int    `json:"page_index"`
+	TotalPages   int    `json:"total_pages"`
+	LastReadAtMs int64  `json:"last_read_at_ms"`
+	ReadingMode  string `json:"reading_mode"`
+}
+
+type ListMangaReadingHistoryResult struct {
+	Items   []MangaReadingHistoryItem `json:"items"`
+	Total   int                       `json:"total"`
+	Page    int                       `json:"page"`
+	Limit   int                       `json:"limit"`
+	Pages   int                       `json:"pages"`
+	HasMore bool                      `json:"has_more"`
+}
+
+type UpsertReadingProgressInput struct {
+	SourceID     string
+	ComicID      string
+	Title        string
+	Author       string
+	CoverURL     string
+	ChapterID    string
+	ChapterTitle string
+	ChapterIndex int
+	PageIndex    int
+	TotalPages   int
+	ReadingMode  string
+	LastReadAtMs int64
+
+	// Optional reading-session payload; a session row is recorded only when one
+	// of these fields is supplied.
+	SessionID   string
+	DeviceID    string
+	StartedAtMs int64
+	EndedAtMs   int64
+	DurationMs  int64
+	StartPage   int
+	Note        string
 }
 
 func isDefaultMangaCategory(id string) bool {
@@ -273,12 +348,16 @@ func (d *DB) UpsertLocalMangaFavorite(ctx context.Context, in UpsertMangaFavorit
 			status      = CASE WHEN excluded.status != 'unknown' THEN excluded.status ELSE manga_items.status END,
 			cover_url   = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE manga_items.cover_url END,
 			in_library  = 1,
-			favorited_at = COALESCE(manga_items.favorited_at, excluded.favorited_at),
+			favorited_at = CASE
+				WHEN manga_items.in_library = 0 THEN excluded.favorited_at
+				WHEN ? = 1 AND excluded.favorited_at > COALESCE(manga_items.favorited_at, 0) THEN excluded.favorited_at
+				ELSE COALESCE(manga_items.favorited_at, excluded.favorited_at)
+			END,
 			updated_at  = excluded.updated_at,
 			metadata    = excluded.metadata`,
 		itemID, sourceID, comicID, strings.TrimSpace(in.Title), strings.TrimSpace(in.Author),
 		strings.TrimSpace(in.Description), tagsJSON, status, strings.TrimSpace(in.CoverURL),
-		favAt, now, now, metaJSON,
+		favAt, now, now, metaJSON, in.FavoritedAtMs > 0,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("upsert manga_item: %w", err)
@@ -391,6 +470,39 @@ func (d *DB) RemoveLocalMangaFavorite(ctx context.Context, sourceID, comicID str
 	return tx.Commit()
 }
 
+// ListMangaKnownRemoteIDs returns the set of remote comic IDs already recorded for a source.
+// includeRemoved keeps items the user deliberately removed (in_library = 0) in the set so an
+// incremental sync does not silently resurrect them.
+func (d *DB) ListMangaKnownRemoteIDs(ctx context.Context, sourceID string, includeRemoved bool) (map[string]bool, error) {
+	known := map[string]bool{}
+	sourceID = strings.TrimSpace(sourceID)
+	if sourceID == "" {
+		return known, nil
+	}
+	query := `SELECT source_url FROM manga_items WHERE source_key = ?`
+	if !includeRemoved {
+		query += ` AND in_library = 1`
+	}
+	rows, err := d.readDB.QueryContext(ctx, query, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var remoteID string
+		if err := rows.Scan(&remoteID); err != nil {
+			return nil, err
+		}
+		if remoteID = strings.TrimSpace(remoteID); remoteID != "" {
+			known[remoteID] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return known, nil
+}
+
 func (d *DB) GetLocalMangaFavorite(ctx context.Context, sourceID, comicID string) (*LocalMangaFavorite, error) {
 	itemID := LocalMangaID(sourceID, comicID)
 	row := d.readDB.QueryRowContext(ctx, `
@@ -447,6 +559,16 @@ func (d *DB) ListLocalMangaFavorites(ctx context.Context, f ListLocalMangaFavori
 		return nil, err
 	}
 
+	orderBy := "COALESCE(m.favorited_at, m.created_at) DESC, m.updated_at DESC"
+	switch strings.ToLower(strings.TrimSpace(f.Sort)) {
+	case "favorited_asc":
+		orderBy = "COALESCE(m.favorited_at, m.created_at) ASC, m.updated_at ASC"
+	case "updated_desc":
+		orderBy = "COALESCE(m.updated_at, m.created_at) DESC, COALESCE(m.favorited_at, m.created_at) DESC"
+	case "title":
+		orderBy = "m.title COLLATE NOCASE ASC, COALESCE(m.favorited_at, m.created_at) DESC"
+	}
+
 	offset := (f.Page - 1) * f.Limit
 	queryArgs := append(append([]any(nil), args...), f.Limit, offset)
 	rows, err := d.readDB.QueryContext(ctx, `
@@ -455,7 +577,7 @@ func (d *DB) ListLocalMangaFavorites(ctx context.Context, f ListLocalMangaFavori
 		       COALESCE(m.favorited_at, m.created_at), COALESCE(m.metadata, '{}')
 		FROM manga_items m
 		WHERE `+whereSQL+`
-		ORDER BY COALESCE(m.favorited_at, m.created_at) DESC, m.updated_at DESC
+		ORDER BY `+orderBy+`
 		LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {
 		return nil, err
@@ -553,4 +675,319 @@ func (d *DB) attachCategories(ctx context.Context, items []*LocalMangaFavorite) 
 		}
 	}
 	return rows.Err()
+}
+
+/* ---------- Reading progress & history ---------- */
+
+// UpsertMangaReadingProgress records the last-read position for a comic chapter in the
+// local reading library. Reading a comic that is not favorited creates an in_library=0
+// item, while an existing favorite keeps its in_library flag and metadata.
+func (d *DB) UpsertMangaReadingProgress(ctx context.Context, in UpsertReadingProgressInput) (*MangaReadingProgress, error) {
+	sourceID := strings.TrimSpace(in.SourceID)
+	comicID := strings.TrimSpace(in.ComicID)
+	if sourceID == "" || comicID == "" {
+		return nil, errors.New("source_id and comic_id are required")
+	}
+	itemID := LocalMangaID(sourceID, comicID)
+	now := time.Now().UnixMilli()
+	readAt := in.LastReadAtMs
+	if readAt <= 0 {
+		readAt = now
+	}
+	mode := strings.TrimSpace(in.ReadingMode)
+	title := strings.TrimSpace(in.Title)
+	insertTitle := title
+	if insertTitle == "" {
+		insertTitle = comicID
+	}
+	author := strings.TrimSpace(in.Author)
+	coverURL := strings.TrimSpace(in.CoverURL)
+	chapterID := strings.TrimSpace(in.ChapterID)
+	chapterTitle := strings.TrimSpace(in.ChapterTitle)
+	pageIndex := in.PageIndex
+	if pageIndex < 0 {
+		pageIndex = 0
+	}
+	totalPages := in.TotalPages
+	if totalPages < 0 {
+		totalPages = 0
+	}
+
+	tx, err := d.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO manga_items (
+			id, source_key, source_url, title, author, cover_url, in_library,
+			reading_mode, last_read_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, 0), COALESCE(NULLIF(?, ''), 'default'), ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			title = CASE
+				WHEN manga_items.title IS NOT NULL AND manga_items.title != '' AND manga_items.title != manga_items.source_url
+					THEN manga_items.title
+				WHEN excluded.title != excluded.source_url
+					THEN excluded.title
+				ELSE manga_items.title
+			END,
+			author = CASE WHEN COALESCE(manga_items.author, '') != '' THEN manga_items.author ELSE excluded.author END,
+			cover_url = CASE WHEN COALESCE(manga_items.cover_url, '') != '' THEN manga_items.cover_url ELSE excluded.cover_url END,
+			in_library = manga_items.in_library,
+			last_read_at = excluded.last_read_at,
+			reading_mode = CASE WHEN ? != '' THEN ? ELSE manga_items.reading_mode END,
+			updated_at = excluded.updated_at`,
+		itemID, sourceID, comicID, insertTitle, author, coverURL, nil,
+		mode, readAt, now, now, mode, mode,
+	); err != nil {
+		return nil, fmt.Errorf("upsert manga reading item: %w", err)
+	}
+
+	chapterRowID := ""
+	if chapterID != "" {
+		chapterRowID = itemID + ":chapter:" + chapterID
+		insertName := chapterTitle
+		if insertName == "" {
+			insertName = chapterID
+		}
+		chapterNumber := float64(in.ChapterIndex)
+		if in.ChapterIndex == 0 {
+			chapterNumber = -1
+		}
+		isRead := 0
+		if totalPages > 0 && pageIndex+1 >= totalPages {
+			isRead = 1
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO manga_chapters (
+				id, manga_id, source_key, chapter_number, name, total_pages,
+				last_page_read, is_read, last_read_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(manga_id, source_key) DO UPDATE SET
+				chapter_number = CASE WHEN excluded.chapter_number >= 0 THEN excluded.chapter_number ELSE manga_chapters.chapter_number END,
+				name = CASE WHEN excluded.name != manga_chapters.source_key THEN excluded.name ELSE manga_chapters.name END,
+				total_pages = CASE WHEN excluded.total_pages > 0 THEN excluded.total_pages ELSE manga_chapters.total_pages END,
+				last_page_read = excluded.last_page_read,
+				is_read = excluded.is_read,
+				last_read_at = excluded.last_read_at,
+				updated_at = excluded.updated_at`,
+			chapterRowID, itemID, chapterID, chapterNumber, insertName, totalPages,
+			pageIndex, isRead, readAt, now,
+		); err != nil {
+			return nil, fmt.Errorf("upsert manga chapter progress: %w", err)
+		}
+		// Resolve the canonical row id in case the unique (manga_id, source_key)
+		// conflict updated a pre-existing row with a different primary key.
+		if err := tx.QueryRowContext(ctx, `
+			SELECT id FROM manga_chapters WHERE manga_id = ? AND source_key = ?`,
+			itemID, chapterID,
+		).Scan(&chapterRowID); err != nil {
+			return nil, fmt.Errorf("resolve manga chapter id: %w", err)
+		}
+	}
+
+	if in.SessionID != "" || in.DeviceID != "" || in.StartedAtMs > 0 || in.EndedAtMs > 0 || in.DurationMs > 0 {
+		endedAt := in.EndedAtMs
+		if endedAt <= 0 {
+			endedAt = now
+		}
+		startedAt := in.StartedAtMs
+		if startedAt <= 0 {
+			startedAt = endedAt - in.DurationMs
+			if startedAt < 0 {
+				startedAt = endedAt
+			}
+		}
+		duration := in.DurationMs
+		if duration <= 0 && endedAt >= startedAt {
+			duration = endedAt - startedAt
+		}
+		sessionID := strings.TrimSpace(in.SessionID)
+		if sessionID == "" {
+			sessionID = fmt.Sprintf("sess_%d", time.Now().UnixNano())
+		}
+		deviceID := strings.TrimSpace(in.DeviceID)
+		if deviceID == "" {
+			deviceID = "default"
+		}
+		sessionMode := mode
+		if sessionMode == "" {
+			sessionMode = "default"
+		}
+		var chapterRef any
+		if chapterRowID != "" {
+			chapterRef = chapterRowID
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO manga_reading_sessions (
+				id, manga_id, chapter_id, device_id, started_at, ended_at, duration_ms,
+				start_page, end_page, total_pages, reading_mode, note
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				chapter_id = excluded.chapter_id,
+				device_id = excluded.device_id,
+				started_at = excluded.started_at,
+				ended_at = excluded.ended_at,
+				duration_ms = excluded.duration_ms,
+				start_page = excluded.start_page,
+				end_page = excluded.end_page,
+				total_pages = excluded.total_pages,
+				reading_mode = excluded.reading_mode,
+				note = excluded.note`,
+			sessionID, itemID, chapterRef, deviceID, startedAt, endedAt, duration,
+			in.StartPage, pageIndex, totalPages, sessionMode, strings.TrimSpace(in.Note),
+		); err != nil {
+			return nil, fmt.Errorf("upsert manga reading session: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return d.GetMangaReadingProgress(ctx, sourceID, comicID)
+}
+
+// GetMangaReadingProgress returns the latest read chapter plus per-chapter progress for a
+// comic, or nil when the comic has never been read.
+func (d *DB) GetMangaReadingProgress(ctx context.Context, sourceID, comicID string) (*MangaReadingProgress, error) {
+	sourceID = strings.TrimSpace(sourceID)
+	comicID = strings.TrimSpace(comicID)
+	if sourceID == "" || comicID == "" {
+		return nil, errors.New("source_id and comic_id are required")
+	}
+	itemID := LocalMangaID(sourceID, comicID)
+
+	var (
+		progress MangaReadingProgress
+		inLib    int
+		lastRead sql.NullInt64
+	)
+	err := d.readDB.QueryRowContext(ctx, `
+		SELECT id, source_key, source_url, title, in_library,
+		       COALESCE(reading_mode, 'default'), last_read_at
+		FROM manga_items
+		WHERE id = ?`, itemID,
+	).Scan(&progress.MangaID, &progress.SourceID, &progress.ComicID, &progress.Title,
+		&inLib, &progress.ReadingMode, &lastRead)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !lastRead.Valid {
+		return nil, nil
+	}
+	progress.InLibrary = inLib == 1
+	progress.LastReadAtMs = lastRead.Int64
+	if strings.TrimSpace(progress.ReadingMode) == "" {
+		progress.ReadingMode = "default"
+	}
+
+	rows, err := d.readDB.QueryContext(ctx, `
+		SELECT source_key, name, last_page_read, total_pages, is_read, COALESCE(last_read_at, 0)
+		FROM manga_chapters
+		WHERE manga_id = ?
+		ORDER BY COALESCE(last_read_at, 0) DESC, updated_at DESC, chapter_number DESC`, itemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	progress.Chapters = []ReadingProgressChapter{}
+	for rows.Next() {
+		var (
+			ch       ReadingProgressChapter
+			isRead   int
+			lastRead int64
+		)
+		if err := rows.Scan(&ch.ChapterID, &ch.ChapterTitle, &ch.PageIndex, &ch.TotalPages, &isRead, &lastRead); err != nil {
+			return nil, err
+		}
+		ch.IsRead = isRead == 1
+		ch.LastReadAtMs = lastRead
+		if len(progress.Chapters) == 0 {
+			progress.ChapterID = ch.ChapterID
+			progress.ChapterTitle = ch.ChapterTitle
+			progress.PageIndex = ch.PageIndex
+			progress.TotalPages = ch.TotalPages
+		}
+		progress.Chapters = append(progress.Chapters, ch)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &progress, nil
+}
+
+// ListMangaReadingHistory returns comics with recorded reading progress, newest-read first.
+func (d *DB) ListMangaReadingHistory(ctx context.Context, page, limit int) (*ListMangaReadingHistoryResult, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	var total int
+	if err := d.readDB.QueryRowContext(ctx, `SELECT COUNT(1) FROM manga_items WHERE last_read_at IS NOT NULL`).Scan(&total); err != nil {
+		return nil, err
+	}
+	offset := (page - 1) * limit
+	rows, err := d.readDB.QueryContext(ctx, `
+		SELECT m.id, m.source_key, m.source_url, m.title, COALESCE(m.author, ''),
+		       COALESCE(m.cover_url, ''), m.in_library, COALESCE(m.reading_mode, 'default'),
+		       COALESCE(m.last_read_at, 0),
+		       COALESCE(c.source_key, ''), COALESCE(c.name, ''),
+		       COALESCE(c.last_page_read, 0), COALESCE(c.total_pages, 0)
+		FROM manga_items m
+		LEFT JOIN manga_chapters c ON c.id = (
+			SELECT c2.id FROM manga_chapters c2
+			WHERE c2.manga_id = m.id
+			ORDER BY COALESCE(c2.last_read_at, 0) DESC, c2.updated_at DESC
+			LIMIT 1
+		)
+		WHERE m.last_read_at IS NOT NULL
+		ORDER BY m.last_read_at DESC, m.updated_at DESC
+		LIMIT ? OFFSET ?`, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := []MangaReadingHistoryItem{}
+	for rows.Next() {
+		var (
+			it    MangaReadingHistoryItem
+			inLib int
+		)
+		if err := rows.Scan(
+			&it.MangaID, &it.SourceID, &it.ComicID, &it.Title, &it.Author,
+			&it.CoverURL, &inLib, &it.ReadingMode, &it.LastReadAtMs,
+			&it.ChapterID, &it.ChapterTitle, &it.PageIndex, &it.TotalPages,
+		); err != nil {
+			return nil, err
+		}
+		it.InLibrary = inLib == 1
+		if strings.TrimSpace(it.ReadingMode) == "" {
+			it.ReadingMode = "default"
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	pages := 1
+	if total > 0 {
+		pages = (total + limit - 1) / limit
+	}
+	return &ListMangaReadingHistoryResult{
+		Items:   items,
+		Total:   total,
+		Page:    page,
+		Limit:   limit,
+		Pages:   pages,
+		HasMore: page < pages,
+	}, nil
 }

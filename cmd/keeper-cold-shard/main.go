@@ -154,10 +154,8 @@ func main() {
 		}
 
 		for _, it := range items {
-			entry := filepath.ToSlash(it.Asset.FilePath)
-			uri := "baidupcs://" + remoteShard + "#" + entry
 			sz := it.Size
-			if _, err := db.UpdateAssetsTierBySHA256(ctx, it.Asset.SHA256, "cold", "tar.zst", uri, &sz); err != nil {
+			if _, err := db.UpdateAssetsShardBySHA256(ctx, it.Asset.SHA256, "cold", "tar.zst", shardMeta.ShardID, &sz); err != nil {
 				log.Fatalf("[%d/%d] update asset %s: %v", i+1, len(days), it.Asset.SHA256, err)
 			}
 			if !*keepLocal {

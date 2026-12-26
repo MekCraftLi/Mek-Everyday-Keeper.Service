@@ -1,13 +1,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
 )
 
 func (s *Server) SetMangaService(svc *manga.Service) {
@@ -15,7 +18,9 @@ func (s *Server) SetMangaService(svc *manga.Service) {
 }
 
 func (s *Server) registerMangaRoutes() {
+	s.mux.HandleFunc("GET /api/v1/manga/schema", s.handleMangaSchema)
 	s.mux.HandleFunc("GET /api/v1/manga/sources", s.handleMangaSources)
+	s.mux.HandleFunc("POST /api/v1/manga/translate", s.handleMangaTranslate)
 	s.mux.HandleFunc("GET /api/v1/manga/proxy/status", s.handleMangaProxyStatus)
 	s.mux.HandleFunc("POST /api/v1/manga/proxy/probe", s.handleMangaProxyProbe)
 	s.mux.HandleFunc("POST /api/v1/manga/proxy/select", s.handleMangaProxySelect)
@@ -109,6 +114,86 @@ func queryInt(r *http.Request, key string, fallback int) int {
 	return n
 }
 
+// mangaEndpointDoc is one machine-readable endpoint description for the schema endpoint.
+// Params are query parameters; Body lists JSON body fields. Keeping both compact means an
+// Agent can discover the whole manga API from a single GET.
+type mangaEndpointDoc struct {
+	Name   string   `json:"name"`
+	Method string   `json:"method"`
+	Path   string   `json:"path"`
+	Params []string `json:"params,omitempty"`
+	Body   []string `json:"body,omitempty"`
+	Note   string   `json:"note,omitempty"`
+}
+
+// mangaEndpointDocs is a static, deliberately compact map of the key manga endpoints.
+func mangaEndpointDocs() []mangaEndpointDoc {
+	return []mangaEndpointDoc{
+		{Name: "sources", Method: http.MethodGet, Path: "/api/v1/manga/sources",
+			Note: "Live source list (id, name, capabilities)"},
+		{Name: "categories", Method: http.MethodGet, Path: "/api/v1/manga/library/categories",
+			Note: "Local library categories with item counts"},
+		{Name: "keywords", Method: http.MethodGet, Path: "/api/v1/manga/sources/{src}/keywords",
+			Note: "Search suggestion keywords for a source"},
+		{Name: "leaderboard", Method: http.MethodGet, Path: "/api/v1/manga/sources/{src}/leaderboard",
+			Params: []string{"tt"}, Note: "tt is H24|D7|D30"},
+		{Name: "random", Method: http.MethodGet, Path: "/api/v1/manga/sources/{src}/random"},
+		{Name: "filter", Method: http.MethodGet, Path: "/api/v1/manga/sources/{src}/filter",
+			Params: []string{"c", "t", "a", "o", "page"}, Note: "c=category, t=tag, a=author, o=order"},
+		{Name: "search", Method: http.MethodGet, Path: "/api/v1/manga/sources/{src}/search",
+			Params: []string{"q", "o", "page"}, Note: "q is required"},
+		{Name: "detail", Method: http.MethodGet, Path: "/api/v1/manga/sources/{src}/comics/{id}",
+			Note: "Comic detail with chapters and download flags"},
+		{Name: "favorites", Method: http.MethodGet, Path: "/api/v1/manga/sources/{src}/favorites",
+			Params: []string{"page", "folder"}, Note: "Remote (source account) favorites"},
+		{Name: "library_favorites", Method: http.MethodGet, Path: "/api/v1/manga/library/favorites",
+			Params: []string{"category", "source", "q", "page", "limit"}},
+		{Name: "library_favorites_batch", Method: http.MethodPost, Path: "/api/v1/manga/library/favorites/batch",
+			Body: []string{"source_id", "category_ids", "items", "skip_existing", "keep_existing_categories"}},
+		{Name: "library_sync", Method: http.MethodPost, Path: "/api/v1/manga/library/sync/{src}",
+			Body: []string{"mode", "start_page", "max_pages", "stop_after_known", "include_removed"},
+			Note: "mode is incremental|full; incremental stops after N known items"},
+		{Name: "downloads", Method: http.MethodGet, Path: "/api/v1/manga/downloads",
+			Note: "Offline library items plus active jobs"},
+		{Name: "download_start", Method: http.MethodPost, Path: "/api/v1/manga/downloads/{src}/{cid}",
+			Body: []string{"comic_id", "comic_title", "chapter_name", "chapter_index", "cover_url"},
+			Note: "cid is the chapter id; comic_id is required in the body"},
+		{Name: "download_job", Method: http.MethodGet, Path: "/api/v1/manga/download-jobs/{jobId}"},
+		{Name: "translate", Method: http.MethodPost, Path: "/api/v1/manga/translate",
+			Body: []string{"title"}, Note: "Stateless ACG title translation to zh; nothing is cached"},
+	}
+}
+
+// handleMangaSchema returns a machine-readable description of the manga API: live sources,
+// live local categories and a compact endpoint list. Agents can bootstrap from this single call.
+func (s *Server) handleMangaSchema(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	sources := []manga.SourceInfo{}
+	if s.mangaSvc != nil && s.mangaSvc.Registry != nil {
+		sources = s.mangaSvc.Registry.List(ctx)
+	}
+	categories := []sqlite.MangaCategoryRecord{}
+	totalAll := 0
+	if s.db != nil {
+		cats, total, err := s.db.ListMangaCategories(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "db_error", err.Error())
+			return
+		}
+		if cats != nil {
+			categories = cats
+		}
+		totalAll = total
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"service":     "manga",
+		"sources":     sources,
+		"categories":  categories,
+		"total_local": totalAll,
+		"endpoints":   mangaEndpointDocs(),
+	})
+}
+
 func (s *Server) handleMangaSources(w http.ResponseWriter, r *http.Request) {
 	if s.mangaSvc == nil {
 		writeError(w, http.StatusServiceUnavailable, "manga_disabled", "manga service is not enabled")
@@ -122,6 +207,46 @@ func (s *Server) handleMangaSources(w http.ResponseWriter, r *http.Request) {
 		resp["proxy"] = s.mangaSvc.Proxy.Status()
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleMangaTranslate translates one ACG manga title to Chinese on demand.
+// It is stateless: one short-lived python process per request, no cache, no DB writes.
+func (s *Server) handleMangaTranslate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title string `json:"title"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "invalid json body")
+		return
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "title is required")
+		return
+	}
+	if utf8.RuneCountInString(title) > 500 {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "title is too long (max 500 characters)")
+		return
+	}
+	if s.mangaSvc == nil || s.mangaSvc.Translator == nil || !s.mangaSvc.Translator.Enabled() {
+		writeError(w, http.StatusServiceUnavailable, "translate_unavailable",
+			"manga title translation is not configured (set KEEPER_TRANSLATE_API_KEY and ship the translator script)")
+		return
+	}
+
+	translated, err := s.mangaSvc.Translator.TranslateTitle(r.Context(), title)
+	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
+		}
+		writeError(w, status, "translate_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"title":      title,
+		"translated": translated,
+	})
 }
 
 func (s *Server) handleMangaProxyStatus(w http.ResponseWriter, _ *http.Request) {
@@ -617,7 +742,11 @@ func writeMedia(w http.ResponseWriter, data []byte, contentType string, maxAgeSe
 		contentType = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "public, max-age="+strconv.Itoa(maxAgeSec))
+	if maxAgeSec <= 0 {
+		w.Header().Set("Cache-Control", "no-store")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age="+strconv.Itoa(maxAgeSec))
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
@@ -669,7 +798,9 @@ func (s *Server) handleMangaMediaProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	maxAge := 86400
 	if ct == "image/svg+xml" {
-		maxAge = 60
+		// Placeholder SVGs are a degraded state, never a real page: make sure
+		// Android Coil/OkHttp does not pin them in its disk/memory cache.
+		maxAge = 0
 	}
 	writeMedia(w, data, ct, maxAge)
 }

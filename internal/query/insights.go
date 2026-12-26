@@ -250,13 +250,13 @@ func BuildInsights(
 		proc     string
 	}
 	type appAccum struct {
-		key         appKey
-		label       string
-		iconURL     string
-		cat         CategoryDef
-		os          string
-		durationMs  int64
-		eventCount  int
+		key        appKey
+		label      string
+		iconURL    string
+		cat        CategoryDef
+		os         string
+		durationMs int64
+		eventCount int
 	}
 	appMap := make(map[appKey]*appAccum)
 
@@ -500,18 +500,53 @@ func buildDailyTrend(events []model.WindowEvent, deviceOS map[string]string, loc
 			if !ok {
 				continue
 			}
-			if isMob {
-				out[idx].MobileMs += b.DurationMs
-			} else {
-				out[idx].DesktopMs += b.DurationMs
-			}
-			out[idx].TotalMs += b.DurationMs
 			if prevProc != "" && !strings.EqualFold(prevProc, b.ProcessName) {
 				out[idx].Switches++
 			}
 			prevProc = b.ProcessName
+
+			total := b.DurationMs
+			if total <= 0 {
+				total = b.EndAt - b.StartAt
+			}
+			if total <= 0 {
+				continue
+			}
+			end := b.EndAt
+			if end < b.StartAt+total {
+				end = b.StartAt + total
+			}
 			cat := ClassifyActivity(b.ProcessName, b.SampleTitle, b.Domain, b.Document)
-			catByDay[idx][cat.Label] += b.DurationMs
+
+			// Split duration at local midnight so blocks spanning days land in the right buckets.
+			cur := b.StartAt
+			rem := total
+			for cur < end && rem > 0 {
+				lt := time.UnixMilli(cur).In(loc)
+				nextDay := time.Date(lt.Year(), lt.Month(), lt.Day()+1, 0, 0, 0, 0, loc).UnixMilli()
+				segEnd := end
+				if nextDay < segEnd {
+					segEnd = nextDay
+				}
+				segDur := segEnd - cur
+				if segDur > rem {
+					segDur = rem
+				}
+				if segDur <= 0 {
+					break
+				}
+				if bIdx, bOK := index[lt.Format("2006-01-02")]; bOK {
+					if isMob {
+						out[bIdx].MobileMs += segDur
+					} else {
+						out[bIdx].DesktopMs += segDur
+					}
+					out[bIdx].TotalMs += segDur
+					catByDay[bIdx][cat.Label] += segDur
+				}
+				rem -= segDur
+				cur = segEnd
+			}
 		}
 	}
 

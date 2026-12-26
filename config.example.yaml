@@ -32,3 +32,13 @@ manga:
   mihomo_group: "Keeper-Manga"
   probe_interval_min: 15
   record_db: false
+
+  # Stateless ACG title translation (POST /api/v1/manga/translate).
+  # Leave translate_api_key empty to disable the endpoint (it then returns 503).
+  # translate_api_key also falls back to OPENCODE_GO_API_KEY.
+  translate_python: "python3"
+  translate_script: "/opt/manga-translator/translate_title.py"
+  translate_api_key: ""
+  translate_base_url: "https://opencode.ai/zen/go/v1"
+  translate_model: "deepseek-v4.1-flash"
+  translate_proxy_url: "http://127.0.0.1:17899"

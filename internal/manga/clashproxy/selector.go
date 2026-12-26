@@ -75,7 +75,19 @@ type Selector struct {
 	rankedNodes   []NodeLatency
 	failStreak    int
 	lastFailover  time.Time
+	// failedUntil cools down nodes that recently failed at the transport layer.
+	// Without it failover ping-pongs between the two fastest nodes forever.
+	failedUntil map[string]time.Time
 }
+
+const (
+	// failoverCooldown keeps a node that just failed PicACG out of rotation long
+	// enough for the periodic generic probe not to immediately restore it.
+	failoverCooldown = 10 * time.Minute
+	// failoverThrottle bounds how often consecutive upstream failures may rotate
+	// the group. Short enough for image storms to escape a bad node quickly.
+	failoverThrottle = 15 * time.Second
+)
 
 func New(cfg Config) *Selector {
 	if cfg.Group == "" {
@@ -105,6 +117,7 @@ func New(cfg Config) *Selector {
 		ctlClient:   ctlClient,
 		mode:        "auto",
 		activeProxy: cfg.ProxyURL,
+		failedUntil: make(map[string]time.Time),
 	}
 	s.proxyTrans = &http.Transport{
 		Proxy:                 s.resolveProxyURL,
@@ -180,7 +193,7 @@ func (s *Selector) ReportResult(success bool) {
 		return
 	}
 	s.failStreak++
-	shouldFailover := s.failStreak >= 3 && !s.probing && time.Since(s.lastFailover) > 45*time.Second
+	shouldFailover := s.failStreak >= 3 && !s.probing && time.Since(s.lastFailover) > failoverThrottle
 	if shouldFailover {
 		s.failStreak = 0
 		s.lastFailover = time.Now()
@@ -199,26 +212,48 @@ func (s *Selector) ReportResult(success bool) {
 }
 
 func (s *Selector) failoverToNext(ctx context.Context) error {
-	s.mu.RLock()
+	s.mu.Lock()
 	current := s.selectedNode
 	ranked := append([]NodeLatency(nil), s.rankedNodes...)
-	s.mu.RUnlock()
-
-	// Fast path: switch immediately to next alive candidate from last probe.
-	for _, cand := range ranked {
-		if cand.OK && cand.Name != current {
-			if err := s.selectMihomoNode(ctx, cand.Name); err == nil {
-				s.mu.Lock()
-				s.selectedNode = cand.Name
-				s.selectedDelay = cand.DelayMs
-				s.manualPinned = false
-				s.mode = "auto"
-				s.mu.Unlock()
-				log.Printf("[manga/clashproxy] failover switched %s -> %s (%dms)", current, cand.Name, cand.DelayMs)
-				return nil
-			}
-		}
+	if current != "" {
+		// The node just failed real traffic (not just the generic probe URL):
+		// keep it out of rotation so the next failure moves on to a fresh node.
+		s.failedUntil[current] = time.Now().Add(failoverCooldown)
 	}
+	s.mu.Unlock()
+
+	// Fast path: switch immediately to the next alive candidate from the last
+	// probe that is neither the current node nor cooling down after a failure.
+	now := time.Now()
+	for _, cand := range ranked {
+		if !cand.OK || cand.Name == current {
+			continue
+		}
+		s.mu.RLock()
+		cooled := now.Before(s.failedUntil[cand.Name])
+		s.mu.RUnlock()
+		if cooled {
+			continue
+		}
+		if err := s.selectMihomoNode(ctx, cand.Name); err != nil {
+			continue
+		}
+		s.mu.Lock()
+		s.selectedNode = cand.Name
+		s.selectedDelay = cand.DelayMs
+		s.manualPinned = false
+		s.mode = "auto"
+		s.mu.Unlock()
+		s.proxyTrans.CloseIdleConnections()
+		log.Printf("[manga/clashproxy] failover switched %s -> %s (%dms)", current, cand.Name, cand.DelayMs)
+		return nil
+	}
+
+	// No usable candidate left (all alive nodes are current or cooled down):
+	// clear the cooldowns and re-probe from scratch.
+	s.mu.Lock()
+	s.failedUntil = make(map[string]time.Time)
+	s.mu.Unlock()
 	_, err := s.ProbeAndSelectFastest(ctx, "")
 	return err
 }
@@ -268,6 +303,7 @@ func (s *Selector) SelectNode(ctx context.Context, nodeName string) (Status, err
 	}
 	delay := 0
 	s.mu.RLock()
+	prevSelected := s.selectedNode
 	for _, n := range s.rankedNodes {
 		if n.Name == nodeName && n.OK {
 			delay = n.DelayMs
@@ -283,6 +319,9 @@ func (s *Selector) SelectNode(ctx context.Context, nodeName string) (Status, err
 	s.available = true
 	s.lastError = ""
 	s.mu.Unlock()
+	if prevSelected != nodeName {
+		s.proxyTrans.CloseIdleConnections()
+	}
 	return s.Status(), nil
 }
 
@@ -332,20 +371,43 @@ func (s *Selector) ProbeAndSelectFastest(ctx context.Context, probeURL string) (
 	})
 
 	alive := 0
-	var fastest *NodeLatency
+	fastestIdx := -1
+	fallbackIdx := -1
+	now := time.Now()
+	s.mu.RLock()
+	failedUntil := make(map[string]time.Time, len(s.failedUntil))
+	for name, until := range s.failedUntil {
+		failedUntil[name] = until
+	}
+	prevSelected := s.selectedNode
+	prevProxy := s.activeProxy
+	s.mu.RUnlock()
 	for i := range results {
-		if results[i].OK {
-			alive++
-			if fastest == nil {
-				fastest = &results[i]
+		if !results[i].OK {
+			continue
+		}
+		alive++
+		if fallbackIdx < 0 {
+			fallbackIdx = i
+		}
+		if fastestIdx < 0 {
+			// Prefer the fastest healthy node that has not recently failed real
+			// traffic; a generic gstatic probe must not restore a broken node.
+			if until, cooled := failedUntil[results[i].Name]; !cooled || !now.Before(until) {
+				fastestIdx = i
 			}
 		}
+	}
+	if fastestIdx < 0 {
+		// Every healthy node is cooling down: fall back to the fastest overall.
+		fastestIdx = fallbackIdx
 	}
 
 	selected := currentNow
 	selectedDelay := 0
 	var selectErr string
-	if fastest != nil {
+	if fastestIdx >= 0 {
+		fastest := &results[fastestIdx]
 		if err := s.selectMihomoNode(ctx, fastest.Name); err != nil {
 			selectErr = err.Error()
 		} else {
@@ -376,7 +438,13 @@ func (s *Selector) ProbeAndSelectFastest(ctx context.Context, probeURL string) (
 	s.lastError = selectErr
 	s.mu.Unlock()
 
-	if fastest != nil {
+	if selected != prevSelected || activeProxy != prevProxy {
+		// The active egress changed: existing CONNECT/keep-alive tunnels are pinned
+		// to the previous node and must not be reused.
+		s.proxyTrans.CloseIdleConnections()
+	}
+
+	if fastestIdx >= 0 {
 		log.Printf("[manga/clashproxy] selected fastest node=%q delay=%dms (%d/%d alive, proxy=%s)",
 			selected, selectedDelay, alive, len(nodes), activeProxy)
 	}

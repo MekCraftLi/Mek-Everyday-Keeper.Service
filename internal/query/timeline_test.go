@@ -8,6 +8,44 @@ import (
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/model"
 )
 
+func TestClampEventsToRangeTrimsBoundaryOverlaps(t *testing.T) {
+	const from = int64(1_000_000)
+	const to = from + 60_000
+	events := []model.WindowEvent{
+		{ID: "before", DeviceID: "d", StartAt: from - 30_000, EndAt: from + 10_000, DurationMs: 40_000, ProcessName: "a"},
+		{ID: "after", DeviceID: "d", StartAt: to - 10_000, EndAt: to + 30_000, DurationMs: 40_000, ProcessName: "b"},
+		{ID: "whole", DeviceID: "d", StartAt: from, EndAt: to, DurationMs: 60_000, ProcessName: "c"},
+		{ID: "straddle", DeviceID: "d", StartAt: from - 50_000, EndAt: to + 50_000, DurationMs: 160_000, ProcessName: "d"},
+		{ID: "outside-before", DeviceID: "d", StartAt: from - 50_000, EndAt: from, DurationMs: 50_000, ProcessName: "e"},
+		{ID: "outside-after", DeviceID: "d", StartAt: to, EndAt: to + 50_000, DurationMs: 50_000, ProcessName: "f"},
+	}
+
+	got := ClampEventsToRange(events, from, to)
+	if len(got) != 4 {
+		t.Fatalf("expected 4 clamped events, got %d: %+v", len(got), got)
+	}
+	byID := make(map[string]model.WindowEvent, len(got))
+	for _, ev := range got {
+		byID[ev.ID] = ev
+	}
+
+	check := func(id string, wantStart, wantEnd, wantDur int64) {
+		t.Helper()
+		ev, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing clamped event %q", id)
+		}
+		if ev.StartAt != wantStart || ev.EndAt != wantEnd || ev.DurationMs != wantDur {
+			t.Fatalf("event %q: got start=%d end=%d dur=%d, want start=%d end=%d dur=%d",
+				id, ev.StartAt, ev.EndAt, ev.DurationMs, wantStart, wantEnd, wantDur)
+		}
+	}
+	check("before", from, from+10_000, 10_000)
+	check("after", to-10_000, to, 10_000)
+	check("whole", from, to, 60_000)
+	check("straddle", from, to, 60_000)
+}
+
 func TestBuildTimelineMerges1000FragmentsFast(t *testing.T) {
 	const count = 1200
 	base := int64(1700000000000)

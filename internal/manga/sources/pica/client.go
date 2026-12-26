@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/conv"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga/clashproxy"
 )
@@ -30,10 +32,12 @@ const (
 	BuildVersion = "44"
 	BaseURL      = "https://picaapi.picacomic.com/"
 	HMACKey      = `~d}$Q7$eIni=V)9\RK/P.RM4;9[7|@/CA}b~OW!3?EV` + "`" + `:<>M7pddUBL5n|0/*Cn`
-	MinReqGap    = 1100 * time.Millisecond
 )
 
-var allowedImgHostRe = regexp.MustCompile(`(?i)(^|\.)picacomic\.com$|(^|\.)diwodiwo\.xyz$|(^|\.)bidobido\.xyz$`)
+// allowedImgHostRe gates which upstream hosts the media proxy will fetch. PicACG has
+// rotated its image CDN several times (picacomic.com, diwodiwo/bidobido, wikawika and
+// pica-web.* mirrors), so allow every observed family instead of poisoning covers.
+var allowedImgHostRe = regexp.MustCompile(`(?i)(^|\.)picacomic\.com$|(^|\.)diwodiwo\.xyz$|(^|\.)bidobido\.xyz$|(^|\.)wikawika\.xyz$|(^|\.)pica-web\.[a-z0-9.-]+$`)
 
 type persistedSession struct {
 	Token   string         `json:"token"`
@@ -51,23 +55,38 @@ type Client struct {
 	cache       *manga.TTLCache
 	imgGate     chan struct{}
 
+	// baseURL and httpClient are test seams; production leaves them empty/nil so requests go
+	// to BaseURL through the Clash proxy transport.
+	baseURL    string
+	httpClient *http.Client
+
 	mu      sync.RWMutex
 	session *persistedSession
 
-	rateMu sync.Mutex
-	lastAt time.Time
+	// retry429Wait is how long a single 429 retry backs off. PicACG used to be paced
+	// proactively; now only an actual 429 slows a call down.
+	retry429Wait time.Duration
+
+	// imgRetryDelays is the retry schedule for ServePage. Nil means the production
+	// default; tests shorten it to keep failure scenarios fast.
+	imgRetryDelays []time.Duration
+
+	// allowAnyImgHost is a test seam: when true ServePage skips the CDN hostname
+	// allowlist so httptest loopback servers can exercise it.
+	allowAnyImgHost bool
 }
 
 func New(dataDir string, proxy *clashproxy.Selector) *Client {
 	sessDir := filepath.Join(dataDir, "sessions")
 	_ = os.MkdirAll(sessDir, 0o700)
 	c := &Client{
-		dataDir:     dataDir,
-		sessionPath: filepath.Join(sessDir, "pica.json"),
-		imgCacheDir: filepath.Join(dataDir, "cache", "pages", "pica"),
-		proxy:       proxy,
-		cache:       manga.NewTTLCache(1024),
-		imgGate:     make(chan struct{}, 6),
+		dataDir:      dataDir,
+		sessionPath:  filepath.Join(sessDir, "pica.json"),
+		imgCacheDir:  filepath.Join(dataDir, "cache", "pages", "pica"),
+		proxy:        proxy,
+		cache:        manga.NewTTLCache(1024),
+		imgGate:      make(chan struct{}, 6),
+		retry429Wait: 5 * time.Second,
 	}
 	c.loadSession()
 	return c
@@ -93,9 +112,15 @@ func (c *Client) saveSessionLocked() {
 	_ = os.WriteFile(c.sessionPath, raw, 0o600)
 }
 
-func (c *Client) ID() string          { return "pica" }
-func (c *Client) Name() string        { return "PicACG" }
-func (c *Client) Description() string { return "哔咔漫画 · 分类图墙/高密度短篇/大收藏" }
+func (c *Client) ID() string   { return "pica" }
+func (c *Client) Name() string { return "PicACG" }
+func (c *Client) Description() string {
+	return "哔咔漫画 · 分类图墙/高密度短篇/大收藏"
+}
+
+// FavoritesNewestFirst reports that PicACG favorites pages (requested with s=dd) are
+// ordered newest-first.
+func (c *Client) FavoritesNewestFirst() bool { return true }
 
 func (c *Client) Capabilities() manga.SourceCapabilities {
 	return manga.SourceCapabilities{
@@ -154,7 +179,7 @@ func (c *Client) Info(_ context.Context) manga.SourceInfo {
 	}
 }
 
-/* ---------- Signing & Rate-Limited HTTP ---------- */
+/* ---------- Signing & HTTP ---------- */
 
 // Sign computes PicACG's HMAC-SHA256 request signature.
 func Sign(pathAndQuery, method, ts, nonce string) string {
@@ -170,28 +195,7 @@ func randomNonce() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (c *Client) waitRateLimit(ctx context.Context) error {
-	c.rateMu.Lock()
-	defer c.rateMu.Unlock()
-	wait := time.Until(c.lastAt.Add(MinReqGap))
-	if wait > 0 {
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-	c.lastAt = time.Now()
-	return nil
-}
-
 func (c *Client) call(ctx context.Context, method, pathAndQuery string, body any, retry429 bool) (int, map[string]any, error) {
-	if err := c.waitRateLimit(ctx); err != nil {
-		return 0, nil, err
-	}
-
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	nonce := randomNonce()
 	sig := Sign(pathAndQuery, method, ts, nonce)
@@ -201,7 +205,14 @@ func (c *Client) call(ctx context.Context, method, pathAndQuery string, body any
 		raw, _ := json.Marshal(body)
 		reader = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, BaseURL+pathAndQuery, reader)
+	endpoint := c.baseURL
+	if endpoint == "" {
+		endpoint = BaseURL
+	}
+	if !strings.HasSuffix(endpoint, "/") {
+		endpoint += "/"
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint+pathAndQuery, reader)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -228,32 +239,50 @@ func (c *Client) call(ctx context.Context, method, pathAndQuery string, body any
 	}
 	c.mu.RUnlock()
 
-	httpClient := c.proxy.HTTPClient(25 * time.Second)
+	httpClient := c.httpClient
+	if httpClient == nil {
+		httpClient = c.proxy.HTTPClient(25 * time.Second)
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		c.proxy.ReportResult(false)
+		if c.proxy != nil {
+			c.proxy.ReportResult(false)
+		}
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
 
 	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
 	if err != nil {
-		c.proxy.ReportResult(false)
+		if c.proxy != nil {
+			c.proxy.ReportResult(false)
+		}
 		return 0, nil, err
 	}
 
-	if resp.StatusCode == http.StatusTooManyRequests && retry429 {
-		timer := time.NewTimer(12 * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return 429, nil, ctx.Err()
-		case <-timer.C:
+	if resp.StatusCode == http.StatusTooManyRequests {
+		wait := c.retry429Wait
+		if wait <= 0 {
+			wait = 5 * time.Second
 		}
-		return c.call(ctx, method, pathAndQuery, body, false)
+		if retry429 {
+			log.Printf("[pica] HTTP 429 rate limited on %s %s; waiting %s before retry", method, pathAndQuery, wait)
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return 429, nil, ctx.Err()
+			case <-timer.C:
+			}
+			return c.call(ctx, method, pathAndQuery, body, false)
+		}
+		log.Printf("[pica] HTTP 429 rate limited on %s %s; retry after %s also rate limited", method, pathAndQuery, wait)
+		return 429, nil, fmt.Errorf("PicACG 触发频率限制 (HTTP 429)，已等待 %s 重试仍受限，请稍后再试", wait)
 	}
 
-	c.proxy.ReportResult(true)
+	if c.proxy != nil {
+		c.proxy.ReportResult(true)
+	}
 	var js map[string]any
 	_ = json.Unmarshal(rawBytes, &js)
 
@@ -783,7 +812,7 @@ func (c *Client) ServeCover(_ context.Context, comicID string) ([]byte, string, 
 
 func (c *Client) ServePage(ctx context.Context, _, _, rawURL string) ([]byte, string, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !allowedImgHostRe.MatchString(u.Hostname()) {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || (!c.allowAnyImgHost && !allowedImgHostRe.MatchString(u.Hostname())) {
 		return nil, "", fmt.Errorf("invalid pica media url")
 	}
 	h := sha256.Sum256([]byte(rawURL))
@@ -795,11 +824,6 @@ func (c *Client) ServePage(ctx context.Context, _, _, rawURL string) ([]byte, st
 	cacheFile := filepath.Join(c.imgCacheDir, hashKey+ext)
 	if raw, ct, ok := manga.ReadCachedImage(cacheFile); ok {
 		return raw, ct, nil
-	}
-
-	negKey := "pica:img:neg:" + hashKey
-	if _, failedRecently := c.cache.Get(negKey); failedRecently {
-		return manga.PlaceholderCoverSVG("PICA", "no cover"), "image/svg+xml", nil
 	}
 
 	// Concurrency gate (max 6 concurrent upstream fetches).
@@ -817,11 +841,18 @@ func (c *Client) ServePage(ctx context.Context, _, _, rawURL string) ([]byte, st
 		return raw, ct, nil
 	}
 
-	httpClient := c.proxy.HTTPClient(20 * time.Second)
-	backoffs := []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond, 750 * time.Millisecond}
-	for attempt := 0; attempt < len(backoffs); attempt++ {
-		if backoffs[attempt] > 0 {
-			timer := time.NewTimer(backoffs[attempt])
+	httpClient := c.httpClient
+	if httpClient == nil {
+		httpClient = c.proxy.HTTPClient(20 * time.Second)
+	}
+	delays := c.imgRetryDelays
+	if delays == nil {
+		delays = []time.Duration{0, 250 * time.Millisecond, 500 * time.Millisecond, 750 * time.Millisecond}
+	}
+	var lastErr error
+	for attempt := 0; attempt < len(delays); attempt++ {
+		if delays[attempt] > 0 {
+			timer := time.NewTimer(delays[attempt])
 			select {
 			case <-ctx.Done():
 				timer.Stop()
@@ -839,35 +870,59 @@ func (c *Client) ServePage(ctx context.Context, _, _, rawURL string) ([]byte, st
 
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			c.proxy.ReportResult(false)
+			lastErr = err
+			c.reportProxyFailure()
+			log.Printf("[pica] ServePage retryable failure host=%s status=%d err=%v", u.Hostname(), 0, err)
 			continue
 		}
+		status := resp.StatusCode
 		buf, readErr := io.ReadAll(io.LimitReader(resp.Body, 12*1024*1024))
 		resp.Body.Close()
 
+		// A genuine 404/410 means the upstream object is gone: retrying, switching
+		// nodes or negative-caching cannot help, and an error lets Coil fail fast
+		// instead of trying to decode a placeholder SVG.
+		if status == http.StatusNotFound || status == http.StatusGone {
+			return nil, "", manga.ErrNotFound
+		}
 		if readErr != nil {
+			lastErr = readErr
+			c.reportProxyFailure()
+			log.Printf("[pica] ServePage retryable failure host=%s status=%d err=%v", u.Hostname(), status, readErr)
 			continue
 		}
-		if resp.StatusCode >= 500 {
+		if status != http.StatusOK {
+			// 403/429/5xx (and any other non-200) are transient: the CDN may be
+			// edge-blocking this Clash node or serving a Cloudflare challenge page.
+			lastErr = fmt.Errorf("upstream HTTP %d", status)
+			c.reportProxyFailure()
+			log.Printf("[pica] ServePage retryable failure host=%s status=%d err=%v", u.Hostname(), status, lastErr)
 			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			// Definitive 4xx (e.g. 404 on broken upstream cover): negative cache 60s + placeholder.
-			c.cache.Set(negKey, true, 60*time.Second)
-			return manga.PlaceholderCoverSVG("PICA", "no cover"), "image/svg+xml", nil
 		}
 		valid, ct := manga.IsValidImage(buf)
 		if !valid {
-			c.cache.Set(negKey, true, 60*time.Second)
-			return manga.PlaceholderCoverSVG("PICA", "no cover"), "image/svg+xml", nil
+			lastErr = fmt.Errorf("response is not a decodable image (%d bytes)", len(buf))
+			c.reportProxyFailure()
+			log.Printf("[pica] ServePage retryable failure host=%s status=%d err=%v", u.Hostname(), status, lastErr)
+			continue
 		}
-		c.proxy.ReportResult(true)
+		if c.proxy != nil {
+			c.proxy.ReportResult(true)
+		}
 		_ = manga.WriteCachedImage(cacheFile, buf)
 		return buf, ct, nil
 	}
 
-	c.cache.Set(negKey, true, 60*time.Second)
-	return manga.PlaceholderCoverSVG("PICA", "no cover"), "image/svg+xml", nil
+	if lastErr == nil {
+		lastErr = fmt.Errorf("upstream fetch was cancelled")
+	}
+	return nil, "", fmt.Errorf("pica media fetch failed for host %s: %w", u.Hostname(), lastErr)
+}
+
+func (c *Client) reportProxyFailure() {
+	if c.proxy != nil {
+		c.proxy.ReportResult(false)
+	}
 }
 
 /* ---------- Social: Comments / Favorite / Like ---------- */
@@ -1039,6 +1094,13 @@ func (c *Client) Account(ctx context.Context) (*manga.AccountStatus, error) {
 			Slogan:    asString(u["slogan"]),
 		}
 	}
+	if prof != nil {
+		// Best-effort: the profile endpoint does not include a favorites count, so
+		// reuse the lightweight favorites page total without ever failing Account().
+		if fp, err := c.Favorites(ctx, 1, ""); err == nil && fp != nil {
+			prof.Favorites = fp.Total
+		}
+	}
 	label := sess.Email
 	if prof != nil && prof.Username != "" {
 		label = prof.Username
@@ -1101,7 +1163,11 @@ func (c *Client) Favorites(ctx context.Context, page int, _ string) (*manga.Favo
 	if page <= 0 {
 		page = 1
 	}
-	status, js, err := c.call(ctx, http.MethodGet, fmt.Sprintf("users/favourite?page=%d", page), nil, true)
+	// `s=dd` reverses PicACG's default (oldest-favorited-first) ordering, so page 1 holds the
+	// most recently favorited comics — verified against the live API: page=1&s=dd returns the
+	// exact reverse of page=1, and page=95&s=dd ends with the oldest favorite. Incremental
+	// sync relies on that head-first ordering to find a watermark early.
+	status, js, err := c.call(ctx, http.MethodGet, fmt.Sprintf("users/favourite?page=%d&s=dd", page), nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1133,74 +1199,8 @@ func (c *Client) ServeAvatar(_ context.Context, _ string) ([]byte, string, error
 
 /* ---------- Generic Helpers ---------- */
 
-func asString(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return x
-	case float64:
-		if x == float64(int64(x)) {
-			return strconv.FormatInt(int64(x), 10)
-		}
-		return strconv.FormatFloat(x, 'f', -1, 64)
-	case int:
-		return strconv.Itoa(x)
-	default:
-		return ""
-	}
-}
-
-func asInt(v any) int {
-	switch x := v.(type) {
-	case float64:
-		return int(x)
-	case int:
-		return x
-	case string:
-		n, _ := strconv.Atoi(strings.TrimSpace(x))
-		return n
-	default:
-		return 0
-	}
-}
-
-func asBool(v any) bool {
-	if b, ok := v.(bool); ok {
-		return b
-	}
-	return false
-}
-
-func asStringSlice(v any) []string {
-	arr, ok := v.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(arr))
-	for _, it := range arr {
-		if s := strings.TrimSpace(asString(it)); s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-func mergeUniqueStrings(groups ...[]string) []string {
-	seen := make(map[string]struct{})
-	var out []string
-	for _, g := range groups {
-		for _, item := range g {
-			s := strings.TrimSpace(item)
-			if s == "" {
-				continue
-			}
-			if _, ok := seen[s]; ok {
-				continue
-			}
-			seen[s] = struct{}{}
-			out = append(out, s)
-		}
-	}
-	return out
-}
+func asString(v any) string                         { return conv.AsString(v) }
+func asInt(v any) int                               { return conv.AsInt(v) }
+func asBool(v any) bool                             { return conv.AsBool(v) }
+func asStringSlice(v any) []string                  { return conv.AsStringSlice(v) }
+func mergeUniqueStrings(groups ...[]string) []string { return conv.UniqueNonEmpty(groups...) }

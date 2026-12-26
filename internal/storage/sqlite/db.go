@@ -30,8 +30,8 @@ func Open(path string) (*DB, error) {
 		return nil, fmt.Errorf("create db parent dir: %w", err)
 	}
 
-	writeDSN := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16384)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)", path)
-	readDSN := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16384)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)&_pragma=query_only(ON)", path)
+	writeDSN := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-8192)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(33554432)", path)
+	readDSN := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=cache_size(-8192)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(33554432)&_pragma=query_only(ON)", path)
 
 	writeDB, err := sql.Open("sqlite", writeDSN)
 	if err != nil {
@@ -48,7 +48,7 @@ func Open(path string) (*DB, error) {
 	}
 
 	// Ensure WAL mode and tuning pragmas are active before opening read connections.
-	if _, err := writeDB.Exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA cache_size = -16384; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 67108864;`); err != nil {
+	if _, err := writeDB.Exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA cache_size = -8192; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 33554432;`); err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("apply pragmas: %w", err)
 	}
@@ -58,8 +58,8 @@ func Open(path string) (*DB, error) {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("open read sqlite: %w", err)
 	}
-	readDB.SetMaxOpenConns(4)
-	readDB.SetMaxIdleConns(4)
+	readDB.SetMaxOpenConns(3)
+	readDB.SetMaxIdleConns(3)
 	readDB.SetConnMaxLifetime(0)
 
 	db := &DB{

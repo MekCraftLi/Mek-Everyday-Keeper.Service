@@ -1,575 +1,611 @@
-import { store, apiFetch, fetchImageURL, deviceById, isMobileDevice } from './api.js';
-import { icon } from './icons.js';
-import { esc, todayISO, shiftISO, rangeFromISO, tzOffsetMin, fmtDur, fmtDurShort, fmtClock, fmtShortClock, fmtBytes, computeSleep24h } from './utils.js';
-import { resizeAllCharts } from './charts.js';
-import { renderOverview } from './pages/overview.js';
-import { renderTimeline, zoomTimelineToActive } from './pages/timeline.js';
-import { renderGallery } from './pages/gallery.js';
-import { renderTelemetry } from './pages/telemetry.js';
-import { renderJournal } from './pages/journal.js';
-import { renderEnergy } from './pages/energy.js';
 
-function hydrateIcons(scope = document) {
-  scope.querySelectorAll('[data-ico]').forEach(el => {
-    const name = el.dataset.ico;
-    const size = Number(el.dataset.size || 16);
-    el.innerHTML = icon(name, size);
-  });
-  const brandMark = document.getElementById('brand-mark');
-  if (brandMark) brandMark.innerHTML = icon('layers', 15);
-}
+import { state, subscribe } from './store.js';
+import {
+  fetchStatus, fetchDevices, fetchAppEntities, fetchInsights, fetchTimeline,
+  fetchSessions, fetchAssets, fetchJournal, fetchMetric,
+  fetchNetOverview, fetchNetSeries, fetchNetBenchmarks, fetchNetEvents, fetchNetDiagnostics,
+  fetchRoutersOverview, fetchFleetOverview, fetchFleetManifest, fetchFleetAudit,
+  fetchEnergyOverview, fetchAcDetail, fetchAcModel, fetchCameraOverview,
+  startSession, stopSession, triggerMeterSample, triggerAcSample, triggerCameraCapture, testFeishuNotify, downloadAuthCsv,
+} from './api.js';
+import { initRouter, navigate } from './router.js';
+import { resolveTimeRange, tzOffsetMin, shiftISO, todayISO, metricStepForRange } from './util/time.js';
+import { esc, fmtDurShort, fmtClockHMS, fmtClockSec } from './util/format.js';
+import { disposeAllCharts, resizeAllCharts } from './viz/echarts-theme.js';
+import { renderSpineBand } from './viz/spine.js';
+import { initTokenGate, openTokenGate } from './ui/gate.js';
+import { initDock, toggleDock } from './ui/dock.js';
+import { initDrawer, closeDrawer, openMomentSlice, openDrawer } from './ui/drawer.js';
+import { initPalette, openPalette, closePalette } from './ui/palette.js';
+import { initLightbox, closeLightbox } from './ui/lightbox.js';
+import { initBackfillModal, openBackfillModal, closeBackfillModal } from './ui/backfill.js';
+import { toast } from './ui/toast.js';
+
+import { renderNowView } from './views/now.js';
+import { renderDaysView } from './views/days.js';
+import { renderMemoryView, queueJournalInsert } from './views/memory.js';
+import { renderMachinesView } from './views/machines.js';
+import { renderHomeEnergyView } from './views/home-energy.js';
+import { renderHomeAcView } from './views/home-ac.js';
+import { renderHomeLabView } from './views/home-lab.js';
+import { renderHomeCameraView } from './views/home-camera.js';
+
+let focusTicker = null;
+let pollTimer = null;
+let timelineAbort = null;
 
 function applyTheme(theme) {
-  store.theme = theme === 'light' ? 'light' : 'dark';
-  localStorage.setItem('keeper_theme', store.theme);
-  document.documentElement.dataset.theme = store.theme;
-  const ico = document.getElementById('theme-ico');
-  const lbl = document.getElementById('theme-lbl');
-  if (ico) ico.innerHTML = icon(store.theme === 'dark' ? 'sun' : 'moon', 14);
-  if (lbl) lbl.textContent = store.theme === 'dark' ? '浅色' : '深色';
-  renderCurrentTab();
+  state.theme = theme === 'paper' ? 'paper' : 'graphite';
+  localStorage.setItem('keeper_theme', state.theme);
+  document.documentElement.dataset.theme = state.theme === 'paper' ? 'paper' : 'graphite';
+  document.querySelector('meta[name=theme-color]').content = getComputedStyle(document.documentElement).getPropertyValue('--bg-page').trim();
+  renderCurrentView();
+  renderSpineBand(ts => openMomentSlice(ts, true));
 }
 
-function showError(msg) {
-  const el = document.getElementById('error-banner');
-  if (!el) return;
-  if (!msg) {
-    el.classList.add('hidden');
-    el.textContent = '';
-    return;
+function applyDebugL3(on) {
+  state.debugL3 = Boolean(on);
+  localStorage.setItem('keeper_debug_l3', state.debugL3 ? '1' : '0');
+  document.documentElement.dataset.debugL3 = state.debugL3 ? 'on' : 'off';
+  const btn = document.getElementById('btn-toggle-l3');
+  if (btn) btn.setAttribute('aria-checked', state.debugL3 ? 'true' : 'false');
+  document.querySelectorAll('details.l3-collapsible').forEach(d => {
+    d.open = state.debugL3;
+  });
+}
+
+function updateFocusUI() {
+  const active = state.activeSession;
+  clearInterval(focusTicker);
+  const timer = document.getElementById('rail-focus-time');
+  const input = document.getElementById('rail-focus-input');
+  input.disabled = !!active;
+  if (active) input.value = active.title || '专注';
+  document.getElementById('focus-label').textContent = active ? '专注中' : '开始专注';
+  document.getElementById('rail-focus-toggle').textContent = active ? '停止专注' : '开始';
+  const tick = () => { timer.textContent = active ? fmtClockHMS(Date.now() - active.start_at) : ''; };
+  tick();
+  if (active) focusTicker = setInterval(tick, 1000);
+}
+
+let focusBusy = false;
+async function toggleFocusSession(customTitle = '') {
+  if (focusBusy) return;
+  focusBusy = true;
+  document.getElementById('focus-box').hidePopover?.();
+  try {
+    if (!state.activeSession) {
+      const inp = document.getElementById('rail-focus-input');
+      const title = customTitle || inp?.value?.trim() || '专注会话';
+      const res = await startSession({ title, source: 'web' });
+      state.activeSession = res.session || { title, start_at: Date.now() };
+      toast(`开始专注：${title}`, 'live');
+    } else {
+      const dur = fmtDurShort(Date.now() - Number(state.activeSession.start_at || Date.now()));
+      await stopSession();
+      state.activeSession = null;
+      const inp = document.getElementById('rail-focus-input');
+      if (inp) inp.value = '';
+      toast(`专注已保存 (${dur})`, 'pass');
+    }
+    updateFocusUI();
+    await loadCoreData();
+  } catch (err) {
+    toast(`专注操作失败: ${err.message}`, 'crit');
+  } finally {
+    focusBusy = false;
   }
-  el.textContent = msg;
-  el.classList.remove('hidden');
 }
 
-function switchTab(tabName) {
-  store.tab = tabName;
-  localStorage.setItem('keeper_tab', tabName);
-  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
-  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === `view-${tabName}`));
-  renderCurrentTab();
+function renderShellChrome() {
+  document.querySelectorAll('#nav-rail a').forEach(el => {
+    if (el.dataset.route === state.route) el.setAttribute('aria-current','page');
+    else el.removeAttribute('aria-current');
+  });
+  const title = document.querySelector('#nav-rail a[aria-current]').textContent.trim();
+  document.getElementById('tb-title').textContent = title;
+  const subSlot = document.getElementById('subnav-slot');
+  subSlot.hidden = !['home','machines'].includes(state.route);
+  subSlot.querySelectorAll('a').forEach(el => {
+    el.hidden = !el.dataset.route.startsWith(state.route+'/');
+    if (el.dataset.route === state.route+'/'+state.subRoute) el.setAttribute('aria-current','page');
+    else el.removeAttribute('aria-current');
+  });
+  const section = subSlot.querySelector('[aria-current]')?.textContent;
+  document.title = [section,title,'Everyday Keeper'].filter(Boolean).join(' · ');
+
+  document.querySelectorAll('#time-ctrl [data-range]').forEach(btn => {
+    btn.setAttribute('aria-pressed', btn.dataset.range === state.timePreset && (state.timePreset !== 'today' || state.dateISO === todayISO()) ? 'true' : 'false');
+  });
+  const dp = document.getElementById('time-date-input');
+  if (dp && dp.value !== state.dateISO) dp.value = state.dateISO;
+
+  // Device lens selector
+  const lensEl = document.getElementById('device-lens-select');
+  if (lensEl) {
+    const opts = [
+      `<option value="">全部设备</option>`,
+      ...(state.devices || []).map(d => `<option value="${esc(d.id)}" ${state.deviceId === d.id ? 'selected' : ''}>${esc(d.name || d.id)}</option>`),
+    ];
+    lensEl.innerHTML = opts.join('');
+    lensEl.value = state.deviceId || '';
+  }
+
+  document.getElementById('ledger-ver').textContent = state.status?.version || '';
+  document.getElementById('ledger-uptime').textContent = state.status ? '已运行 ' + fmtDurShort(state.status.uptime_sec*1000) : '';
+  document.querySelector('.controls').hidden = state.route === 'home' || (state.route === 'machines' && ['services','net','storage','env','apps'].includes(state.subRoute));
+  document.getElementById('time-date-input').max = todayISO();
+  document.getElementById('time-next-day').disabled = state.dateISO >= todayISO();
+}
+
+const viewCtx = {
+  toggleFocusSession,
+  openBackfill: (s, e, ex) => openBackfillModal(s, e, ex),
+  reloadTimeline: () => loadTimelineOnly(),
+  reloadAssets: () => loadAssetsOnly(),
+  reloadJournal: () => loadJournalOnly(),
+  reloadNetSeries: r => loadNetSeriesOnly(r),
+  reloadAppEntities: () => loadAppEntitiesOnly(),
+  reloadFleet: () => loadCoreData(),
+  refresh: () => loadCoreData(),
+  reloadEnergy: () => loadEnergyDomain(),
+  reloadAcDetail: r => loadAcDetailOnly(r),
+  reloadAcModel: () => loadAcModelOnly(),
+  reloadCamera: date => loadCameraOnly(date),
+};
+
+function renderCurrentView() {
+  renderShellChrome();
+  const root = document.getElementById('view-root');
+  if (!root) return;
+  root.dataset.view = state.route;
+  root.dataset.section = state.subRoute;
+  disposeAllCharts();
+
+  if (state.route === 'now') renderNowView(root, viewCtx);
+  else if (state.route === 'days') renderDaysView(root, viewCtx);
+  else if (state.route === 'memory') renderMemoryView(root, viewCtx);
+  else if (state.route === 'machines') renderMachinesView(root, viewCtx);
+  else if (state.route === 'home') {
+    if (state.subRoute === 'energy') renderHomeEnergyView(root, viewCtx);
+    else if (state.subRoute === 'ac') renderHomeAcView(root, viewCtx);
+    else if (state.subRoute === 'camera') renderHomeCameraView(root, viewCtx);
+    else renderHomeLabView(root, viewCtx);
+  }
+  if (state.debugL3) root.querySelectorAll('details.l3-collapsible').forEach(el => { el.open = true; });
   requestAnimationFrame(resizeAllCharts);
 }
 
-function renderPresenceHeader() {
-  const dot = document.getElementById('presence-dot');
-  const sumEl = document.getElementById('presence-summary');
-  const devsEl = document.getElementById('presence-devices');
-  const metaEl = document.getElementById('srv-meta');
-
-  if (metaEl && store.status) {
-    const c = store.status.counts || {};
-    metaEl.textContent = `v${store.status.version} · ${c.devices || 0} 设备 · ${c.assets || 0} 快照`;
-  }
-
-  const pc = store.devices.find(d => d.os !== 'android');
-  const mob = store.devices.find(d => d.os === 'android');
-  const pcAct = pc?.activity_state || 'offline';
-  const mobAct = mob?.activity_state || 'offline';
-  const pcActive = pcAct === 'active' || pcAct === 'meeting';
-  const mobActive = mobAct === 'active';
-
-  const pcShort = !pc ? '无桌面' : pcAct === 'active' ? `电脑活跃 (${pc.last_process || ''})` : pcAct === 'meeting' ? '电脑影音' : pcAct === 'idle' ? '电脑离开待机' : pc.power_state === 'powered_on_agent_stopped' ? '电脑开机未采' : '电脑关机';
-  const mobApp = mob?.last_title || mob?.last_process || '';
-  const mobShort = !mob ? '无手机' : mobAct === 'active' ? `手机活跃 (${mobApp})` : mobAct === 'standby' ? '手机息屏待机' : '手机离线';
-
-  let summary = `${pcShort} · ${mobShort}`;
-  let dotCls = 'offline';
-  if (pcActive && mobActive) {
-    summary = `双端并行使用 · ${pcShort} / ${mobShort}`;
-    dotCls = 'active';
-  } else if (pcActive) {
-    summary = `正在使用桌面 · ${pcShort}`;
-    dotCls = 'active';
-  } else if (mobActive) {
-    summary = `正在使用手机 · ${mobShort}`;
-    dotCls = 'active';
-  } else if (pcAct === 'idle' || mobAct === 'standby' || pc?.power_state === 'powered_on_agent_stopped') {
-    summary = `暂未操作 · ${pcShort} · ${mobShort}`;
-    dotCls = 'standby';
-  }
-
-  if (dot) dot.className = `pulse-dot ${dotCls}`;
-  if (sumEl) sumEl.textContent = summary;
-
-  if (devsEl) {
-    const sleep24 = computeSleep24h(store.sessions24h);
-    const sleepSegsTxt = sleep24.segments.length
-      ? sleep24.segments.map(s => `${fmtShortClock(s.start)}–${fmtShortClock(s.end)}`).join(', ')
-      : '近24小时暂无睡眠标注，点击前往时间轴添加';
-    const sleepChipHTML = `
-      <button type="button" class="dev-chip" id="sleep-24h-chip" title="${esc(sleepSegsTxt)}">
-        ${icon('moon', 12)}
-        <span>近24h睡眠</span>
-        <span class="subtle num">${sleep24.totalMs > 0 ? fmtDurShort(sleep24.totalMs) : '暂无'}</span>
-      </button>
-    `;
-    devsEl.innerHTML = store.devices.map(d => {
-      const isMob = d.os === 'android';
-      const act = d.activity_state || 'offline';
-      const dCls = act === 'active' || act === 'meeting' ? 'active' : act === 'idle' ? 'idle' : act === 'standby' ? 'standby' : 'offline';
-      const sel = store.deviceId === d.id ? 'selected' : '';
-      const shortState = act === 'active' ? '活跃' : act === 'meeting' ? '影音' : act === 'idle' ? '闲置' : act === 'standby' ? (d.power_state === 'powered_on_agent_stopped' ? '未采' : '待机') : '离线';
-      return `
-        <button type="button" class="dev-chip ${sel}" data-dev="${esc(d.id)}" title="${esc(d.activity_summary || d.name)}">
-          <span class="dot-sm ${dCls}"></span>
-          ${icon(isMob ? 'smartphone' : 'monitor', 12)}
-          <span>${esc(d.name)}</span>
-          <span class="subtle">${shortState}</span>
-        </button>
-      `;
-    }).join('') + sleepChipHTML;
-    devsEl.querySelectorAll('.dev-chip[data-dev]').forEach(btn => {
-      btn.onclick = () => selectDevice(store.deviceId === btn.dataset.dev ? '' : btn.dataset.dev);
-    });
-    const sleepChip = document.getElementById('sleep-24h-chip');
-    if (sleepChip) sleepChip.onclick = () => switchTab('timeline');
-  }
-
-  // Update segmented device selector in top right
-  const seg = document.getElementById('device-seg');
-  if (seg) {
-    const btns = [
-      `<button class="seg-btn ${store.deviceId === '' ? 'active' : ''}" data-dev="">全部</button>`,
-      ...store.devices.map(d => {
-        const isMob = d.os === 'android';
-        return `<button class="seg-btn ${store.deviceId === d.id ? 'active' : ''}" data-dev="${esc(d.id)}">${icon(isMob ? 'smartphone' : 'monitor', 12)} ${isMob ? '手机' : '桌面'}</button>`;
-      }),
-    ];
-    seg.innerHTML = btns.join('');
-    seg.querySelectorAll('.seg-btn').forEach(b => {
-      b.onclick = () => selectDevice(b.dataset.dev);
-    });
-  }
-}
-
-function selectDevice(devId) {
-  store.deviceId = devId || '';
-  localStorage.setItem('keeper_device_id', store.deviceId);
-  loadAll();
-}
-
-const pageCallbacks = {
-  switchTab,
-  reload: () => loadAll(),
-  showError,
-  openLightbox: id => openLightboxById(id),
-  openBackfill: (s, e, existing = null) => openBackfillModal(s, e, existing),
-};
-
-function renderCurrentTab() {
-  switch (store.tab) {
-    case 'overview':
-      renderOverview(pageCallbacks);
-      break;
-    case 'timeline':
-      renderTimeline(pageCallbacks);
-      break;
-    case 'gallery':
-      renderGallery(pageCallbacks);
-      break;
-    case 'telemetry':
-      renderTelemetry();
-      break;
-    case 'journal':
-      renderJournal(pageCallbacks);
-      break;
-    case 'energy':
-      renderEnergy(pageCallbacks);
-      break;
-    default:
-      break;
-  }
-}
-
-async function loadAll() {
-  showError('');
-  if (!store.token) {
-    openSettingsModal();
-    return;
-  }
-
-  const { start, end } = rangeFromISO(store.dateISO, store.rangeMode);
-  store.fullStartMs = start;
-  store.fullEndMs = end;
-
+// Data Loading Functions
+async function loadAppEntitiesOnly() {
   try {
-    const [status, devRes] = await Promise.all([
-      apiFetch('/api/v1/status'),
-      apiFetch('/api/v1/devices'),
-    ]);
-    store.status = status;
-    store.devices = devRes.devices || [];
-
-    if (store.deviceId && !store.devices.some(d => d.id === store.deviceId)) {
-      store.deviceId = '';
-    }
-
-    const dq = store.deviceId ? `&device_id=${encodeURIComponent(store.deviceId)}` : '';
-    const sel = deviceById(store.deviceId);
-    const isMobOnly = Boolean(sel && sel.os === 'android');
-    const isPcOnly = Boolean(sel && sel.os !== 'android');
-
-    const pcDev = store.devices.find(d => d.os !== 'android') || null;
-    const mobDev = store.devices.find(d => d.os === 'android') || null;
-    const pcDq = pcDev && !store.deviceId ? `&device_id=${encodeURIComponent(pcDev.id)}` : dq;
-    const mobDq = mobDev && !store.deviceId ? `&device_id=${encodeURIComponent(mobDev.id)}` : dq;
-
-    const assetFrom = store.assetScope === '30d' ? Math.max(0, end - 30 * 86400 * 1000) : start;
-    const now24End = Date.now();
-    const now24Start = now24End - 24 * 3600 * 1000;
-    const kindQ = store.assetKind ? `&kind=${encodeURIComponent(store.assetKind)}` : '';
-    const emptyM = Promise.resolve({ buckets: [] });
-
-    const [
-      insightsRes,
-      tlRes,
-      assetsRes,
-      sessionsRes,
-      sessions24hRes,
-      journalRes,
-      iconsRes,
-      cpuRes,
-      memRes,
-      rxRes,
-      txRes,
-      batLvlRes,
-      batTempRes,
-      batChgRes,
-      scrRes,
-      mobRxRes,
-      mobTxRes,
-    ] = await Promise.all([
-      apiFetch(`/api/v1/query/insights?from=${start}&to=${end}&days=7&tz_offset_min=${tzOffsetMin()}${dq}`),
-      apiFetch(`/api/v1/query/timeline?from=${start}&to=${end}&merge_gap_sec=60&min_duration_sec=1${dq}`),
-      apiFetch(`/api/v1/query/assets?from=${assetFrom}&to=${end}&limit=300&with_annotations=true${kindQ}${dq}`),
-      apiFetch(`/api/v1/sessions?from=${start}&to=${end}&limit=200`),
-      apiFetch(`/api/v1/sessions?from=${now24Start}&to=${now24End}&limit=200`),
-      apiFetch(`/api/v1/journal?from=${start}&to=${end}&limit=50`),
-      apiFetch('/api/v1/query/entities?kind=app_info&limit=1000'),
-      isMobOnly ? emptyM : apiFetch(`/api/v1/query/metrics?metric=cpu.usage_pct&from=${start}&to=${end}&step=60s${pcDq}`),
-      isMobOnly ? emptyM : apiFetch(`/api/v1/query/metrics?metric=mem.usage_pct&from=${start}&to=${end}&step=60s${pcDq}`),
-      isMobOnly ? emptyM : apiFetch(`/api/v1/query/metrics?metric=net.rx_bps&from=${start}&to=${end}&step=60s${pcDq}`),
-      isMobOnly ? emptyM : apiFetch(`/api/v1/query/metrics?metric=net.tx_bps&from=${start}&to=${end}&step=60s${pcDq}`),
-      (!isPcOnly && mobDev) ? apiFetch(`/api/v1/query/metrics?metric=battery.level_pct&from=${start}&to=${end}&step=60s${mobDq}`) : emptyM,
-      (!isPcOnly && mobDev) ? apiFetch(`/api/v1/query/metrics?metric=battery.temp_c&from=${start}&to=${end}&step=60s${mobDq}`) : emptyM,
-      (!isPcOnly && mobDev) ? apiFetch(`/api/v1/query/metrics?metric=battery.charging&from=${start}&to=${end}&step=60s${mobDq}`) : emptyM,
-      (!isPcOnly && mobDev) ? apiFetch(`/api/v1/query/metrics?metric=screen.on&from=${start}&to=${end}&step=60s${mobDq}`) : emptyM,
-      (!isPcOnly && mobDev) ? apiFetch(`/api/v1/query/metrics?metric=net.rx_bps&from=${start}&to=${end}&step=60s${mobDq}`) : emptyM,
-      (!isPcOnly && mobDev) ? apiFetch(`/api/v1/query/metrics?metric=net.tx_bps&from=${start}&to=${end}&step=60s${mobDq}`) : emptyM,
-    ]);
-
-    store.insights = insightsRes.insights || null;
-    store.pickupsTotal = insightsRes.pickups_total || 0;
-    store.ambientEnergy = insightsRes.ambient_energy || null;
-    store.blocks = tlRes.blocks || [];
-    store.assets = (assetsRes.assets || []).slice().sort((a, b) => b.captured_at - a.captured_at);
-    store.sessions = sessionsRes.sessions || [];
-    store.sessions24h = sessions24hRes.sessions || [];
-    store.journal = journalRes.entries || [];
-    store.metrics = {
-      cpu: cpuRes.buckets || [],
-      mem: memRes.buckets || [],
-      rx: rxRes.buckets || [],
-      tx: txRes.buckets || [],
-      batLvl: batLvlRes.buckets || [],
-      batTemp: batTempRes.buckets || [],
-      batChg: batChgRes.buckets || [],
-      screenOn: scrRes.buckets || [],
-      mobRx: mobRxRes.buckets || [],
-      mobTx: mobTxRes.buckets || [],
-    };
-
-    store.appIcons.clear();
-    store.appLabels.clear();
-    for (const ent of (iconsRes.entities || [])) {
+    const res = await fetchAppEntities();
+    state.appEntities = res.entities || [];
+    state.appEntitiesLoaded = true;
+    state.appIcons.clear();
+    state.appLabels.clear();
+    for (const ent of state.appEntities) {
       const k = String(ent.external_key || '').toLowerCase();
       if (!k) continue;
       const dp = `${ent.device_id || ''}:${k}`;
-      const icoUrl = ent.data_json?.icon_data_url;
-      const lbl = ent.data_json?.app_label;
-      if (icoUrl) {
-        store.appIcons.set(dp, icoUrl);
-        if (!store.appIcons.has(k)) store.appIcons.set(k, icoUrl);
+      if (ent.data_json?.icon_data_url) {
+        state.appIcons.set(dp, ent.data_json.icon_data_url);
+        if (!state.appIcons.has(k)) state.appIcons.set(k, ent.data_json.icon_data_url);
       }
-      if (lbl) {
-        store.appLabels.set(dp, lbl);
-        if (!store.appLabels.has(k)) store.appLabels.set(k, lbl);
+      if (ent.data_json?.app_label) {
+        state.appLabels.set(dp, ent.data_json.app_label);
+        if (!state.appLabels.has(k)) state.appLabels.set(k, ent.data_json.app_label);
       }
     }
-
-    zoomTimelineToActive();
-    renderPresenceHeader();
-    renderCurrentTab();
+    if (state.route === 'machines' && state.subRoute === 'apps') renderCurrentView();
   } catch (err) {
-    showError(err.message);
-    if (String(err.message).includes('401')) openSettingsModal();
+    toast(`应用词典载入失败: ${err.message}`, 'warn');
   }
 }
 
-// Modals: Settings, Lightbox, Backfill
-function openSettingsModal() {
-  document.getElementById('token-input').value = store.token;
-  document.getElementById('settings-modal').classList.remove('hidden');
-}
-function closeSettingsModal() {
-  document.getElementById('settings-modal').classList.add('hidden');
+function loadTimelineOnly() {
+  return loadCoreData();
 }
 
-async function openLightboxById(id) {
-  const idx = store.assets.findIndex(a => a.id === id);
-  if (idx < 0) return;
-  store.lbIndex = idx;
-  await renderLightbox();
-  document.getElementById('lightbox').classList.remove('hidden');
+function loadAssetsOnly() { return loadCoreData(); }
+function loadJournalOnly() { return loadCoreData(); }
+function loadAcModelOnly() { return loadCoreData(); }
+function loadEnergyDomain() { return loadCoreData(); }
+function loadAcDetailOnly(range) {
+  if (range) state.acRange = range;
+  return loadCoreData();
 }
-
-async function renderLightbox() {
-  const a = store.assets[store.lbIndex];
-  if (!a) return;
-  document.getElementById('lb-prev').disabled = store.lbIndex <= 0;
-  document.getElementById('lb-next').disabled = store.lbIndex >= store.assets.length - 1;
-
-  const isMob = isMobileDevice(a.device_id);
-  const dev = deviceById(a.device_id);
-  document.getElementById('lb-title').textContent = `快照 ${store.lbIndex + 1} / ${store.assets.length} · ${new Date(a.captured_at).toLocaleString()}`;
-  document.getElementById('lb-meta').innerHTML = `
-    <div><strong>设备：</strong>${esc(dev?.name || a.device_id)} (${isMob ? 'Android' : 'Windows'})</div>
-    <div><strong>分辨率：</strong><span class="num">${a.width || '?'}×${a.height || '?'} · ${fmtBytes(a.size_bytes)}</span></div>
-    <div><strong>存储：</strong>${esc(a.storage_tier)} / ${esc(a.mime_type || a.kind)}</div>
-    <div class="subtle num" style="word-break:break-all">ID: ${esc(a.id)}</div>
-  `;
-
-  const annEl = document.getElementById('lb-annotations');
-  annEl.innerHTML = (a.annotations || []).length
-    ? a.annotations.map(n => `<div class="ann-item"><strong>[${esc(n.kind)}]</strong> ${esc(n.content)}</div>`).join('')
-    : '<div class="subtle" style="font-size:12px">暂无标注</div>';
-
-  const imgEl = document.getElementById('lb-img');
-  imgEl.src = '';
-  const url = await fetchImageURL(a.id, false);
-  if (url) imgEl.src = url;
-}
-
-function toHHMM(ms) {
-  const d = new Date(ms);
-  const p = n => String(n).padStart(2, '0');
-  return `${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-function parseBackfillTimes(startEl, endEl, baseDateISO) {
-  const [y, m, d] = (baseDateISO || todayISO()).split('-').map(Number);
-  const [sh, sm] = (startEl.value || '12:00').split(':').map(Number);
-  const [eh, em] = (endEl.value || '12:30').split(':').map(Number);
-  const startMs = new Date(y, m - 1, d, sh, sm, 0, 0).getTime();
-  let endMs = new Date(y, m - 1, d, eh, em, 0, 0).getTime();
-  if (endMs <= startMs) {
-    // Support overnight labels like 23:30 -> 07:30 next morning
-    endMs += 86_400_000;
+async function loadCameraOnly(date) {
+  if (date) state.cameraDateISO = date;
+  try {
+    state.cameraOverview = await fetchCameraOverview(state.cameraDateISO);
+    if (state.route === 'home' && state.subRoute === 'camera') renderCurrentView();
+  } catch (err) {
+    toast(`相机数据载入失败: ${err.message}`, 'warn');
   }
-  return { startMs, endMs };
+}
+function loadNetSeriesOnly(range) {
+  state.netSeriesRange = range;
+  return loadCoreData();
 }
 
-function openBackfillModal(startMs, endMs, existing = null) {
-  store.pendingBackfill = { id: existing?.id || '', startMs, endMs };
-  const titleHead = document.getElementById('bf-modal-title');
-  const delBtn = document.getElementById('bf-delete');
-  const titleEl = document.getElementById('bf-title');
-  const projEl = document.getElementById('bf-project');
-  const tagsEl = document.getElementById('bf-tags');
-  const sInput = document.getElementById('bf-start-time');
-  const eInput = document.getElementById('bf-end-time');
-  const lbl = document.getElementById('bf-range-label');
-  if (titleHead) titleHead.textContent = existing ? '编辑 / 删除时间段标签' : '添加时间段标签';
-  if (delBtn) delBtn.classList.toggle('hidden', !existing?.id);
-  if (titleEl) titleEl.value = existing?.title || '';
-  if (projEl) projEl.value = existing?.project || '';
-  if (tagsEl) tagsEl.value = Array.isArray(existing?.tags) ? existing.tags.join(',') : '';
-  if (sInput) sInput.value = toHHMM(startMs);
-  if (eInput) eInput.value = toHHMM(endMs);
-  const refreshLabel = () => {
-    const { startMs: s, endMs: e } = parseBackfillTimes(sInput, eInput, store.dateISO);
-    store.pendingBackfill = { id: existing?.id || '', startMs: s, endMs: e };
-    if (lbl) lbl.textContent = `${store.dateISO} · ${fmtClock(s)} – ${fmtClock(e)} (${fmtDur(e - s)})`;
-  };
-  if (sInput) sInput.onchange = refreshLabel;
-  if (eInput) eInput.onchange = refreshLabel;
-  refreshLabel();
-  document.getElementById('backfill-modal').classList.remove('hidden');
+let syncId = 0;
+let appLoad;
+function canRefresh() {
+  return !document.hidden && state.token && !state.gateOpen && !state.drawerOpen &&
+    !document.querySelector('.overlay[data-open=true], #jrn-body, details[open], #focus-box:popover-open, #view-root :focus, #view-root [data-zoomed], #view-root [data-editing]') &&
+    !state.simBusy;
 }
 
-function init() {
-  hydrateIcons();
-  store.dateISO = todayISO();
-  const dp = document.getElementById('date-picker');
-  dp.value = store.dateISO;
-  applyTheme(store.theme);
-
-  // Navigation
-  document.querySelectorAll('.nav-btn').forEach(btn => {
-    btn.onclick = () => switchTab(btn.dataset.tab);
-  });
-
-  // Date & Range controls
-  dp.onchange = () => { store.dateISO = dp.value; loadAll(); };
-  document.getElementById('btn-prev-day').onclick = () => { store.dateISO = shiftISO(store.dateISO, -1); dp.value = store.dateISO; loadAll(); };
-  document.getElementById('btn-next-day').onclick = () => { store.dateISO = shiftISO(store.dateISO, 1); dp.value = store.dateISO; loadAll(); };
-  document.getElementById('btn-today').onclick = () => { store.dateISO = todayISO(); dp.value = store.dateISO; loadAll(); };
-
-  document.querySelectorAll('#range-seg .seg-btn').forEach(btn => {
-    btn.onclick = () => {
-      store.rangeMode = btn.dataset.range;
-      document.querySelectorAll('#range-seg .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
-      loadAll();
-    };
-  });
-
-  document.getElementById('btn-refresh').onclick = loadAll;
-  const autoBtn = document.getElementById('btn-auto-refresh');
-  autoBtn.onclick = () => {
-    store.autoRefresh = !store.autoRefresh;
-    autoBtn.classList.toggle('active', store.autoRefresh);
-    if (store.refreshTimer) clearInterval(store.refreshTimer);
-    if (store.autoRefresh) store.refreshTimer = setInterval(loadAll, 30_000);
-  };
-
-  // Theme & Settings Modal
-  const toggleTheme = () => applyTheme(store.theme === 'dark' ? 'light' : 'dark');
-  document.getElementById('btn-theme').onclick = toggleTheme;
-  document.getElementById('btn-modal-theme').onclick = toggleTheme;
-  document.getElementById('btn-open-settings').onclick = openSettingsModal;
-  document.getElementById('btn-mobile-settings').onclick = openSettingsModal;
-  document.getElementById('settings-close').onclick = closeSettingsModal;
-  document.getElementById('settings-close-bg').onclick = closeSettingsModal;
-  document.getElementById('btn-save-token').onclick = () => {
-    store.token = document.getElementById('token-input').value.trim();
-    localStorage.setItem('keeper_token', store.token);
-    closeSettingsModal();
-    loadAll();
-  };
-
-  // Quick Focus Session
-  document.getElementById('btn-session-toggle').onclick = async () => {
-    const titleEl = document.getElementById('quick-session-title');
-    const icoEl = document.getElementById('session-toggle-ico');
-    try {
-      if (!store.activeSession) {
-        const title = titleEl.value.trim() || '专注会话';
-        const res = await apiFetch('/api/v1/sessions/start', {
-          method: 'POST',
-          body: JSON.stringify({ title, source: 'web' }),
-        });
-        store.activeSession = res.session;
-        titleEl.disabled = true;
-        icoEl.innerHTML = icon('square', 13);
-      } else {
-        await apiFetch('/api/v1/sessions/stop', { method: 'POST', body: '{}' });
-        store.activeSession = null;
-        titleEl.disabled = false;
-        titleEl.value = '';
-        icoEl.innerHTML = icon('play', 14);
+async function loadCoreData(background = false) {
+  if (!state.token) return openTokenGate();
+  const id = ++syncId;
+  const note = document.getElementById('sync-note');
+  const refresh = document.getElementById('btn-refresh');
+  refresh.setAttribute('aria-busy','true');
+  const { route, subRoute, deviceId, timePreset, dateISO } = state;
+  const { from, to, energyRange, acRange } = resolveTimeRange(timePreset,dateISO);
+  const now = Date.now();
+  const from24 = now - 86400000;
+  const is24 = timePreset === '24h';
+  const missed = [];
+  const next = {};
+  const requests = [];
+  function read(key, label, request, pick = data => data) {
+    requests.push(request.then(data => { next[key] = pick(data); }).catch(e => {
+      if (e.name !== 'AbortError') missed.push(label);
+    }));
+  }
+  try {
+    const [st, dev] = await Promise.all([fetchStatus(), fetchDevices()]);
+    if (id !== syncId) return;
+    const devices = dev.devices || [];
+    if (deviceId && !devices.some(d => d.id === deviceId)) {
+      state.deviceId = '';
+      localStorage.removeItem('keeper_device_id');
+      return loadCoreData();
+    }
+    if (!appLoad && !state.appEntitiesLoaded) {
+      appLoad = loadAppEntitiesOnly().finally(() => { appLoad = null; });
+    }
+    timelineAbort?.abort();
+    timelineAbort = new AbortController();
+    const timeline = (a,b,mergeGap=60,minDur=1) =>
+      fetchTimeline({ from:a,to:b,mergeGap,minDur,deviceId,signal:timelineAbort.signal });
+    const common = is24 && state.mergeGapSec === 60 && state.minDurSec === 1;
+    read('spineBlocks','时间脊线',timeline(from24,now),r=>r.blocks || []);
+    if (!common) read('blocks','活动',timeline(from,to,state.mergeGapSec,state.minDurSec),r=>r.blocks || []);
+    read('sessions24h','睡眠',fetchSessions({from:from24,to:now}),r=>r.sessions || []);
+    if (!is24) read('sessions','会话',fetchSessions({from,to}),r=>r.sessions || []);
+    read('summary','洞察',fetchInsights({from,to,days:7,tzOffset:tzOffsetMin(to),deviceId}));
+    const windowStart = state.memoryScope === '30d' ? to - 30*86400000 : from;
+    const assetLimit = route === 'days' ? 800 : 300;
+    read('assets','快照',fetchAssets({from:windowStart,to,limit:assetLimit,kind:state.assetKind,deviceId}),
+      r=>(r.assets || []).slice().sort((a,b)=>b.captured_at-a.captured_at));
+    read('journal','日记',fetchJournal({from:windowStart,to}),r=>r.entries || []);
+    // The energy API uses rolling ranges, including for a previously selected calendar day.
+    const age = now - from;
+    const history = age > 7 * 86400000 ? '30d' : age > 86400000 + 1000 ? '7d' : acRange;
+    const acWindow = route === 'home' ? (subRoute === 'ac' ? state.acRange : '24h') : history;
+    const energyWindow = route === 'home' ? state.energyRange : (history === '6h' ? energyRange : history);
+    read('energyOverview','电表',fetchEnergyOverview(energyWindow));
+    read('acDetail','空调',fetchAcDetail(acWindow));
+    if (acWindow !== '24h' && energyWindow !== '24h') {
+      read('spineSamples','室温',fetchAcDetail('24h'),r=>r.ac_samples || []);
+    }
+    const revision = state.simRevision;
+    const lab = route === 'home' && subRoute === 'lab';
+    if (lab && state.acSimParams && !state.simBusy) {
+      read('acModelBaseline','原策略',fetchAcModel());
+    }
+    if ((route === 'home' || route === 'now') && (!lab || !state.simBusy)) {
+      read('acModel','热力学',fetchAcModel(lab ? state.acSimParams || {} : {}));
+    }
+    if (route === 'home' && subRoute === 'camera') {
+      read('cameraOverview', '相机', fetchCameraOverview(state.cameraDateISO));
+    }
+    if (route === 'machines' || route === 'now') {
+      read('netOverview','网络',fetchNetOverview());
+      read('fleetOverview','全网规范',fetchFleetOverview());
+    }
+    if (route === 'machines') {
+      read('routersOverview', '路由器', fetchRoutersOverview());
+    }
+    if (route === 'machines' && subRoute === 'env') {
+      read('fleetManifest', '规范手册', fetchFleetManifest());
+      read('fleetAudit', '审计日志', fetchFleetAudit(50), r => r.events || []);
+    }
+    if (route === 'machines' && subRoute === 'net') {
+      read('netSeries','链路',fetchNetSeries(state.netSeriesRange));
+      read('netBenchmarks','压测',fetchNetBenchmarks(30));
+      read('netEvents','事件',fetchNetEvents(50));
+      read('netDiagnostics','诊断',fetchNetDiagnostics());
+    }
+    if (route === 'machines' && (subRoute === 'devices' || subRoute === 'telemetry')) {
+      const step = metricStepForRange(from,to);
+      const selected = devices.filter(d => !deviceId || d.id === deviceId);
+      const routerDevs = selected.filter(d => d.os === 'openwrt');
+      next.routerMetrics = {};
+      for (const rd of routerDevs) {
+        const rm = {};
+        next.routerMetrics[rd.id] = rm;
+        for (const [key, metric] of [
+          ['cpu', 'cpu.usage_pct'],
+          ['mem', 'mem.usage_pct'],
+          ['temp', 'thermal.temp_c'],
+          ['load1', 'cpu.load1'],
+          ['disk', 'disk.usage_pct'],
+          ['rx', 'net.rx_bps'],
+          ['tx', 'net.tx_bps'],
+          ['tunnelRx', 'net.tunnel_rx_bps'],
+          ['tunnelTx', 'net.tunnel_tx_bps'],
+        ]) {
+          rm[key] = [];
+          requests.push(fetchMetric({ metric, from, to, step, deviceId: rd.id })
+            .then(data => { rm[key] = data.buckets || []; })
+            .catch(() => missed.push('路由器指标')));
+        }
       }
-      loadAll();
-    } catch (err) {
-      showError(err.message);
+      if (subRoute === 'telemetry') {
+        const pc = selected.find(d => ['windows', 'linux', 'darwin'].includes(d.os));
+        const phone = selected.find(d => d.os === 'android');
+        next.metrics = {};
+        for (const [key,metric,device] of [
+          ['cpu','cpu.usage_pct',pc], ['mem','mem.usage_pct',pc], ['rx','net.rx_bps',pc], ['tx','net.tx_bps',pc],
+          ['batLvl','battery.level_pct',phone], ['batTemp','battery.temp_c',phone], ['batChg','battery.charging',phone],
+          ['screenOn','screen.on',phone], ['mobRx','net.rx_bps',phone], ['mobTx','net.tx_bps',phone],
+        ]) {
+          next.metrics[key] = [];
+          if (device) requests.push(fetchMetric({metric,from,to,step,deviceId:device.id})
+            .then(data=>{ next.metrics[key] = data.buckets || []; }).catch(()=>missed.push('指标')));
+        }
+      }
     }
-  };
-
-  // Lightbox controls
-  const closeLB = () => document.getElementById('lightbox').classList.add('hidden');
-  document.getElementById('lb-close').onclick = closeLB;
-  document.getElementById('lightbox-close-bg').onclick = closeLB;
-  document.getElementById('lb-prev').onclick = () => { if (store.lbIndex > 0) { store.lbIndex--; renderLightbox(); } };
-  document.getElementById('lb-next').onclick = () => { if (store.lbIndex < store.assets.length - 1) { store.lbIndex++; renderLightbox(); } };
-  document.getElementById('lb-copy-uri').onclick = () => {
-    const a = store.assets[store.lbIndex];
-    if (a) navigator.clipboard?.writeText(`keeper://asset/${a.id}`);
-  };
-  document.getElementById('lb-ann-save').onclick = async () => {
-    const a = store.assets[store.lbIndex];
-    const kind = document.getElementById('lb-ann-kind').value.trim() || 'note';
-    const content = document.getElementById('lb-ann-content').value.trim();
-    if (!a || !content) return;
-    try {
-      await apiFetch('/api/v1/annotations', {
-        method: 'POST',
-        body: JSON.stringify({ target_type: 'asset', target_id: a.id, kind, content, created_by: 'user' }),
-      });
-      document.getElementById('lb-ann-content').value = '';
-      await loadAll();
-      await renderLightbox();
-    } catch (err) {
-      showError(err.message);
+    await Promise.all(requests);
+    if (id !== syncId || (background && !canRefresh())) return;
+    if (lab && (revision !== state.simRevision || state.simBusy)) {
+      delete next.acModel;
+      delete next.acModelBaseline;
     }
-  };
-
-  // Backfill modal controls
-  const closeBF = () => document.getElementById('backfill-modal').classList.add('hidden');
-  document.getElementById('bf-close').onclick = closeBF;
-  document.getElementById('bf-close-bg').onclick = closeBF;
-  document.querySelectorAll('#bf-presets .ref-chip').forEach(btn => {
-    btn.onclick = () => {
-      document.getElementById('bf-title').value = btn.dataset.title || '';
-      if (btn.dataset.tag) document.getElementById('bf-tags').value = btn.dataset.tag;
-    };
-  });
-  document.getElementById('bf-delete').onclick = async () => {
-    const id = store.pendingBackfill?.id;
-    if (!id) return;
-    try {
-      await apiFetch(`/api/v1/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      closeBF();
-      loadAll();
-    } catch (err) {
-      showError(err.message);
+    if (next.acModel && (!state.acSimParams || !lab)) {
+      state.acModelBaseline = next.acModel;
     }
-  };
-  document.getElementById('bf-save').onclick = async () => {
-    const sInput = document.getElementById('bf-start-time');
-    const eInput = document.getElementById('bf-end-time');
-    const { startMs, endMs } = parseBackfillTimes(sInput, eInput, store.dateISO);
-    const title = document.getElementById('bf-title').value.trim();
-    if (!title) return;
-    const project = document.getElementById('bf-project').value.trim();
-    const tags = document.getElementById('bf-tags').value.split(',').map(s => s.trim()).filter(Boolean);
-    const body = {
-      title,
-      project,
-      tags,
-      start_at: startMs,
-      end_at: endMs,
-      source: 'web_timeline',
-    };
-    if (store.pendingBackfill?.id) body.id = store.pendingBackfill.id;
-    try {
-      await apiFetch('/api/v1/sessions/backfill', {
-        method: 'POST',
-        body: JSON.stringify(body),
-      });
-      closeBF();
-      document.getElementById('bf-title').value = '';
-      document.getElementById('bf-project').value = '';
-      document.getElementById('bf-tags').value = '';
-      loadAll();
-    } catch (err) {
-      showError(err.message);
+    if (common) next.blocks = next.spineBlocks || [];
+    if (is24) next.sessions = next.sessions24h || [];
+    if (acWindow === '24h' || energyWindow === '24h') {
+      next.spineSamples = (acWindow === '24h' ? next.acDetail : next.energyOverview)?.ac_samples || [];
     }
-  };
-
-  // Keyboard shortcuts for Lightbox
-  window.addEventListener('keydown', e => {
-    if (document.getElementById('lightbox').classList.contains('hidden')) return;
-    if (e.key === 'Escape') closeLB();
-    if (e.key === 'ArrowLeft' && store.lbIndex > 0) { store.lbIndex--; renderLightbox(); }
-    if (e.key === 'ArrowRight' && store.lbIndex < store.assets.length - 1) { store.lbIndex++; renderLightbox(); }
-  });
-
-  switchTab(store.tab);
-  if (store.token) {
-    loadAll();
-  } else {
-    openSettingsModal();
+    if (next.summary) {
+      next.insights = next.summary.insights;
+      next.pickupsTotal = next.summary.pickups_total;
+      next.ambientEnergy = next.summary.ambient_energy;
+      delete next.summary;
+    }
+    Object.assign(state,next,{ status:st, devices });
+    if (next.sessions24h) state.activeSession = state.sessions24h.find(s=>!s.end_at) || null;
+    updateFocusUI();
+    note.hidden = !missed.length;
+    note.textContent = missed.length ? `${[...new Set(missed)].join('、')} 未更新，部分读数可能过期。` : '';
+    renderSpineBand(ts=>openMomentSlice(ts,true));
+    renderCurrentView();
+  } catch (err) {
+    if (id !== syncId || state.gateOpen) return;
+    note.hidden = false;
+    note.textContent = '同步失败，请检查连接后刷新。';
+    if (!state.status) document.getElementById('view-root').textContent = '';
+    console.error(err);
+  } finally {
+    if (id === syncId) refresh.setAttribute('aria-busy','false');
   }
 }
 
-init();
+function buildCommands() {
+  return [
+    { group: '工作区跳转', label: '此刻 · 活动与睡眠', shortcut: '⌘1', run: () => navigate('now') },
+    { group: '工作区跳转', label: '日子 · 时间轨与专注', shortcut: '⌘2', run: () => navigate('days') },
+    { group: '工作区跳转', label: '记忆 · 快照墙与日记', shortcut: '⌘3', run: () => navigate('memory') },
+    { group: '工作区跳转', label: '机器 · 设备与节点规范', shortcut: '⌘4', run: () => navigate('machines/devices') },
+    { group: '工作区跳转', label: '机器 · 多节点服务编排', run: () => navigate('machines/services') },
+    { group: '工作区跳转', label: '机器 · 硬件遥测曲线', run: () => navigate('machines/telemetry') },
+    { group: '工作区跳转', label: '机器 · Mek-Net 与 .mek 域名同步', run: () => navigate('machines/net') },
+    { group: '工作区跳转', label: '机器 · 三层公共存储网关', run: () => navigate('machines/storage') },
+    { group: '工作区跳转', label: '机器 · 跨机项目/工具链与 MANIFEST', run: () => navigate('machines/env') },
+    { group: '工作区跳转', label: '机器 · 应用元数据词典', run: () => navigate('machines/apps') },
+    { group: '工作区跳转', label: '屋子 · 电表与能耗', run: () => navigate('home/energy') },
+    { group: '工作区跳转', label: '屋子 · 空调与协议属性', run: () => navigate('home/ac') },
+    { group: '工作区跳转', label: '屋子 · 热力学与控温策略', shortcut: '⌘5', run: () => navigate('home/lab') },
+    { group: '工作区跳转', label: '屋子 · 定时相机与红外控制', run: () => navigate('home/camera') },
+
+    { group: '快捷动作', label: state.activeSession ? '停止当前专注计时' : '开始专注计时', shortcut: 'F', run: () => toggleFocusSession() },
+    { group: '快捷动作', label: '手动补录时间段标签 (睡觉/吃饭/会议)', run: () => openBackfillModal(Date.now() - 3600000, Date.now()) },
+    { group: '快捷动作', label: '立即手动采样家庭电表', run: async () => { await triggerMeterSample(); toast('电表采样完成', 'pass'); loadEnergyDomain(); } },
+    { group: '快捷动作', label: '立即手动采样美的空调', run: async () => { await triggerAcSample(); toast('空调采样完成', 'pass'); loadEnergyDomain(); } },
+    { group: '快捷动作', label: '立即抓拍室内相机', run: async () => { await triggerCameraCapture(); toast('相机抓拍完成', 'pass'); loadCameraOnly(); } },
+    { group: '快捷动作', label: '发送飞书测试告警通知', run: async () => { await testFeishuNotify(); toast('测试推送已发送', 'pass'); } },
+    { group: '快捷动作', label: '复制空调热力学调试 JSON', run: () => { navigator.clipboard?.writeText(JSON.stringify(state.acModel || {}, null, 2)); toast('已复制 AC 调试 JSON', 'pass'); } },
+    { group: '快捷动作', label: '导出电表历史 CSV', run: () => downloadAuthCsv('/api/v1/energy/export.csv', 'meter.csv') },
+    { group: '快捷动作', label: '导出空调采样 CSV', run: () => downloadAuthCsv('/api/v1/energy/ac/export.csv', 'ac.csv') },
+
+    { group: '界面与调试', label: '切换主题：明暗模式', run: () => applyTheme(state.theme === 'paper' ? 'graphite' : 'paper') },
+    { group: '界面与调试', label: state.debugL3 ? '收起全部详情' : '展开全部详情', shortcut: 'R', run: () => applyDebugL3(!state.debugL3) },
+    { group: '界面与调试', label: '查看接口日志', shortcut: '`', run: () => toggleDock() },
+    { group: '界面与调试', label: '更换或清除 Bearer 令牌', run: () => openTokenGate() },
+  ];
+}
+
+function initGlobalShortcuts() {
+  window.addEventListener('keydown', e => {
+    if (state.gateOpen || e.defaultPrevented || document.querySelector('#lightbox-modal[data-open=true]')) return;
+    if (document.querySelector('#backfill-modal[data-open=true]')) {
+      if (e.key === 'Escape') closeBackfillModal();
+      return;
+    }
+    const inInput = e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName);
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      state.paletteOpen ? closePalette() : openPalette();
+      return;
+    }
+    if (e.metaKey || e.ctrlKey) {
+      const map = { '1': 'now', '2': 'days', '3': 'memory', '4': 'machines/devices', '5': 'home/lab' };
+      if (map[e.key]) {
+        e.preventDefault();
+        navigate(map[e.key]);
+        return;
+      }
+    }
+    if (e.key === 'Escape') {
+      if (state.paletteOpen) closePalette();
+      else if (state.drawerOpen) closeDrawer();
+      else if (state.simOpen) document.getElementById('lab-close')?.click();
+      else if (state.dockOpen) toggleDock(false);
+      return;
+    }
+    if (state.paletteOpen || state.drawerOpen || inInput || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+
+    if (e.key === '`') {
+      e.preventDefault();
+      toggleDock();
+    } else if (e.key.toLowerCase() === 'r') {
+      e.preventDefault();
+      applyDebugL3(!state.debugL3);
+      toast(state.debugL3 ? '已展开全部详情' : '已收起全部详情', 'info');
+    } else if (e.key.toLowerCase() === 't') {
+      const order = ['today', '24h', '7d', '30d'];
+      state.timePreset = order[(order.indexOf(state.timePreset) + 1) % order.length];
+      state.dateISO = todayISO();
+      localStorage.setItem('keeper_time_preset', state.timePreset);
+      loadCoreData();
+    } else if (e.key.toLowerCase() === 'd') {
+      const ids = ['', ...(state.devices || []).map(d => d.id)];
+      state.deviceId = ids[(ids.indexOf(state.deviceId) + 1) % ids.length];
+      localStorage.setItem('keeper_device_id', state.deviceId);
+      loadCoreData();
+    } else if (e.key.toLowerCase() === 'f') {
+      toggleFocusSession();
+    } else if (e.key.toLowerCase() === 'n') {
+      state.timePreset = 'today';
+      state.dateISO = todayISO();
+      loadCoreData();
+    }
+  });
+}
+
+function initControls() {
+  document.querySelector('.skip').onclick = event => {
+    event.preventDefault();
+    document.getElementById('workspace-main').focus();
+  };
+  document.getElementById('btn-spine-expand').onclick = () => {
+    state.timePreset = '24h';
+    state.dateISO = todayISO();
+    localStorage.setItem('keeper_time_preset', '24h');
+    navigate('days');
+  };
+  const clock = document.getElementById('wall-time');
+  const tick = () => { clock.textContent = fmtClockSec(Date.now()); };
+  tick();
+  setInterval(tick,1000);
+  document.getElementById('sys-status').onclick = () => openDrawer({
+    kind: '服务', title:'服务状态', rawObj:state.status,
+    overviewHTML: `<div class="drawer-kv"><span>版本</span>${esc(state.status?.version)}</div>` +
+      Object.entries(state.status?.counts || {}).map(([k,v])=>`<div class="drawer-kv"><span>${esc(k)}</span>${esc(v)}</div>`).join(''),
+    relationsHTML: `<pre class="raw-pre">${esc(JSON.stringify(state.ambientEnergy,null,2))}</pre>`,
+  });
+  document.getElementById('rail-focus-input').onkeydown = e => {
+    if (e.key === 'Enter') toggleFocusSession();
+  };
+  // Rail focus timer & quick backfill
+  document.getElementById('rail-focus-toggle')?.addEventListener('click', () => toggleFocusSession());
+  document.getElementById('rail-backfill-quick')?.addEventListener('click', () => { document.getElementById('focus-box').hidePopover?.(); openBackfillModal(Date.now() - 3600000, Date.now()); });
+
+  // Rail L3 debug toggle & token button
+  document.getElementById('btn-toggle-l3')?.addEventListener('click', () => applyDebugL3(!state.debugL3));
+  document.getElementById('btn-rail-token')?.addEventListener('click', () => openTokenGate());
+
+  // Titlebar controls
+  document.querySelectorAll('#time-ctrl [data-range]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.timePreset = btn.dataset.range;
+      state.dateISO = todayISO();
+      localStorage.setItem('keeper_time_preset', state.timePreset);
+      loadCoreData();
+    });
+  });
+  document.getElementById('time-prev-day')?.addEventListener('click', () => {
+    state.timePreset = 'today';
+    state.dateISO = shiftISO(state.dateISO, -1);
+    loadCoreData();
+  });
+  document.getElementById('time-next-day')?.addEventListener('click', () => {
+    state.timePreset = 'today';
+    state.dateISO = shiftISO(state.dateISO, 1);
+    loadCoreData();
+  });
+  document.getElementById('time-date-input')?.addEventListener('change', e => {
+    state.timePreset = 'today';
+    state.dateISO = e.target.value || todayISO();
+    loadCoreData();
+  });
+  document.getElementById('device-lens-select')?.addEventListener('change', e => {
+    state.deviceId = e.target.value;
+    localStorage.setItem('keeper_device_id', state.deviceId);
+    loadCoreData();
+  });
+  document.getElementById('btn-theme')?.addEventListener('click', () => {
+    applyTheme(state.theme === 'paper' ? 'graphite' : 'paper');
+  });
+  document.getElementById('btn-refresh').onclick = () => loadCoreData();
+}
+
+function startPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(() => {
+    if (canRefresh()) loadCoreData(true);
+  }, 30000);
+  document.addEventListener('visibilitychange', () => {
+    if (canRefresh()) loadCoreData(true);
+  });
+}
+
+function bootstrap() {
+  document.documentElement.dataset.theme = state.theme;
+  applyDebugL3(state.debugL3);
+  updateFocusUI();
+
+  initTokenGate(() => loadCoreData());
+  initDock();
+  initDrawer();
+  initPalette(buildCommands);
+  initLightbox({
+    onSaved: () => loadAssetsOnly(),
+    onInsertJournal: asset => {
+      queueJournalInsert(`![快照](keeper://asset/${asset.id})`);
+      navigate('memory');
+    },
+  });
+  initBackfillModal(() => loadCoreData());
+  initControls();
+  initGlobalShortcuts();
+
+  subscribe('route', () => {
+    closeDrawer();
+    closeLightbox();
+    closeBackfillModal();
+    state.simOpen = false;
+    window.scrollTo(0, 0);
+    renderShellChrome();
+    if (state.token) {
+      if (state.status) renderCurrentView();
+      loadCoreData();
+    }
+  });
+  subscribe('auth-401', msg => openTokenGate(msg));
+
+  initRouter();
+  if (!state.token) openTokenGate();
+  startPolling();
+}
+
+bootstrap();

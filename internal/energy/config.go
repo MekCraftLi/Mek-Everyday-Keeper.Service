@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/conv"
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/fileutil"
 )
 
 type Paths struct {
@@ -66,14 +69,31 @@ type WeatherConfig struct {
 	CacheSeconds int     `json:"cache_seconds"`
 }
 
-type AppConfig struct {
-	Sampling SamplingConfig `json:"sampling"`
-	Alerts   AlertsConfig   `json:"alerts"`
-	Feishu   FeishuConfig   `json:"feishu"`
-	Weather  WeatherConfig  `json:"weather"`
+type ThermostatPolicy struct {
+	Enabled                 bool    `json:"enabled"`
+	DryRun                  bool    `json:"dry_run"`
+	WorkWindowStartHour     float64 `json:"work_window_start_hour"`
+	PlannedWorkEndHour      float64 `json:"planned_work_end_hour"`
+	TargetTempEcoC          float64 `json:"target_temp_eco_c"`
+	TargetTempComfortC      float64 `json:"target_temp_comfort_c"`
+	TriggerIndoorTempC      float64 `json:"trigger_indoor_temp_c"`
+	TriggerPcActiveMinutes  int     `json:"trigger_pc_active_minutes"`
+	MaxContinuousHeatHours  float64 `json:"max_continuous_heat_hours"`
+	CoastBeforeEndHours     float64 `json:"coast_before_end_hours"`
+	ExtremeColdOutdoorTempC float64 `json:"extreme_cold_outdoor_temp_c"`
+	MinOffCooldownMinutes   int     `json:"min_off_cooldown_minutes"`
+	LookbackDays            int     `json:"lookback_days"`
 }
 
-func ptrFloat(v float64) *float64 { return &v }
+type AppConfig struct {
+	Sampling   SamplingConfig   `json:"sampling"`
+	Alerts     AlertsConfig     `json:"alerts"`
+	Feishu     FeishuConfig     `json:"feishu"`
+	Weather    WeatherConfig    `json:"weather"`
+	Thermostat ThermostatPolicy `json:"thermostat"`
+}
+
+func ptrFloat(v float64) *float64 { return conv.Ptr(v) }
 
 func DefaultAppConfig() AppConfig {
 	return AppConfig{
@@ -101,12 +121,72 @@ func DefaultAppConfig() AppConfig {
 		Weather: WeatherConfig{
 			Enabled:      true,
 			StationID:    "NnPsM",
-			StationName:  "哈尔滨",
-			Latitude:     45.8038,
-			Longitude:    126.5349,
+			StationName:  "西安长安",
+			Latitude:     34.1580,
+			Longitude:    108.9420,
 			CacheSeconds: 600,
 		},
+		Thermostat: DefaultThermostatPolicy(),
 	}
+}
+
+func DefaultThermostatPolicy() ThermostatPolicy {
+	return ThermostatPolicy{
+		Enabled:                 true,
+		DryRun:                  true,
+		WorkWindowStartHour:     18.5,
+		PlannedWorkEndHour:      4.5,
+		TargetTempEcoC:          19.5,
+		TargetTempComfortC:      20.5,
+		TriggerIndoorTempC:      17.5,
+		TriggerPcActiveMinutes:  10,
+		MaxContinuousHeatHours:  6.5,
+		CoastBeforeEndHours:     2.0,
+		ExtremeColdOutdoorTempC: -1.0,
+		MinOffCooldownMinutes:   90,
+		LookbackDays:            30,
+	}
+}
+
+func NormalizeThermostatPolicy(p ThermostatPolicy) ThermostatPolicy {
+	def := DefaultThermostatPolicy()
+	if p.WorkWindowStartHour < 0 || p.WorkWindowStartHour >= 24 {
+		p.WorkWindowStartHour = def.WorkWindowStartHour
+	}
+	if p.PlannedWorkEndHour < 0 || p.PlannedWorkEndHour >= 24 {
+		p.PlannedWorkEndHour = def.PlannedWorkEndHour
+	}
+	if p.TargetTempEcoC < 16 || p.TargetTempEcoC > 28 {
+		p.TargetTempEcoC = def.TargetTempEcoC
+	}
+	if p.TargetTempComfortC < 16 || p.TargetTempComfortC > 30 {
+		p.TargetTempComfortC = def.TargetTempComfortC
+	}
+	if p.TargetTempComfortC < p.TargetTempEcoC {
+		p.TargetTempComfortC = p.TargetTempEcoC
+	}
+	if p.TriggerIndoorTempC < 10 || p.TriggerIndoorTempC > 26 {
+		p.TriggerIndoorTempC = def.TriggerIndoorTempC
+	}
+	if p.TriggerPcActiveMinutes < 1 || p.TriggerPcActiveMinutes > 180 {
+		p.TriggerPcActiveMinutes = def.TriggerPcActiveMinutes
+	}
+	if p.MaxContinuousHeatHours < 1 || p.MaxContinuousHeatHours > 18 {
+		p.MaxContinuousHeatHours = def.MaxContinuousHeatHours
+	}
+	if p.CoastBeforeEndHours < 0 || p.CoastBeforeEndHours > 6 {
+		p.CoastBeforeEndHours = def.CoastBeforeEndHours
+	}
+	if p.ExtremeColdOutdoorTempC < -30 || p.ExtremeColdOutdoorTempC > 15 {
+		p.ExtremeColdOutdoorTempC = def.ExtremeColdOutdoorTempC
+	}
+	if p.MinOffCooldownMinutes < 10 || p.MinOffCooldownMinutes > 480 {
+		p.MinOffCooldownMinutes = def.MinOffCooldownMinutes
+	}
+	if p.LookbackDays < 3 || p.LookbackDays > 180 {
+		p.LookbackDays = def.LookbackDays
+	}
+	return p
 }
 
 func LoadAppConfig(p Paths) AppConfig {
@@ -136,6 +216,7 @@ func LoadAppConfig(p Paths) AppConfig {
 	if cfg.Weather.CacheSeconds <= 0 {
 		cfg.Weather.CacheSeconds = 600
 	}
+	cfg.Thermostat = NormalizeThermostatPolicy(cfg.Thermostat)
 	if strings.TrimSpace(cfg.Feishu.CredentialsPath) == "" || !fileExists(cfg.Feishu.CredentialsPath) {
 		if fileExists(p.FeishuCredDefault) {
 			cfg.Feishu.CredentialsPath = p.FeishuCredDefault
@@ -145,25 +226,15 @@ func LoadAppConfig(p Paths) AppConfig {
 }
 
 func SaveAppConfig(p Paths, cfg AppConfig) error {
-	if err := os.MkdirAll(filepath.Dir(p.ConfigPath), 0o755); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := p.ConfigPath + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p.ConfigPath)
+	return fileutil.WriteJSONAtomic(p.ConfigPath, cfg, 0o600)
 }
 
 func SanitizeConfig(cfg AppConfig) map[string]any {
 	return map[string]any{
-		"sampling": cfg.Sampling,
-		"alerts":   cfg.Alerts,
-		"weather":  cfg.Weather,
+		"sampling":   cfg.Sampling,
+		"alerts":     cfg.Alerts,
+		"weather":    cfg.Weather,
+		"thermostat": cfg.Thermostat,
 		"feishu": map[string]any{
 			"enabled":              cfg.Feishu.Enabled,
 			"has_credentials_file": fileExists(cfg.Feishu.CredentialsPath),
@@ -215,6 +286,65 @@ func UpdatePublicConfig(p Paths, patch map[string]any) (AppConfig, error) {
 		if b, ok := feishu["enabled"].(bool); ok {
 			cfg.Feishu.Enabled = b
 		}
+	}
+	if weather, ok := patch["weather"].(map[string]any); ok {
+		if b, ok := weather["enabled"].(bool); ok {
+			cfg.Weather.Enabled = b
+		}
+		if s, ok := weather["station_id"].(string); ok && strings.TrimSpace(s) != "" {
+			cfg.Weather.StationID = strings.TrimSpace(s)
+		}
+		if s, ok := weather["station_name"].(string); ok && strings.TrimSpace(s) != "" {
+			cfg.Weather.StationName = strings.TrimSpace(s)
+		}
+		if v, ok := asFloat(weather["latitude"]); ok {
+			cfg.Weather.Latitude = v
+		}
+		if v, ok := asFloat(weather["longitude"]); ok {
+			cfg.Weather.Longitude = v
+		}
+	}
+	if th, ok := patch["thermostat"].(map[string]any); ok {
+		if b, ok := th["enabled"].(bool); ok {
+			cfg.Thermostat.Enabled = b
+		}
+		if b, ok := th["dry_run"].(bool); ok {
+			cfg.Thermostat.DryRun = b
+		}
+		if v, ok := asFloat(th["work_window_start_hour"]); ok {
+			cfg.Thermostat.WorkWindowStartHour = roundFloat(v, 2)
+		}
+		if v, ok := asFloat(th["planned_work_end_hour"]); ok {
+			cfg.Thermostat.PlannedWorkEndHour = roundFloat(v, 2)
+		}
+		if v, ok := asFloat(th["target_temp_eco_c"]); ok {
+			cfg.Thermostat.TargetTempEcoC = roundFloat(v, 1)
+		}
+		if v, ok := asFloat(th["target_temp_comfort_c"]); ok {
+			cfg.Thermostat.TargetTempComfortC = roundFloat(v, 1)
+		}
+		if v, ok := asFloat(th["trigger_indoor_temp_c"]); ok {
+			cfg.Thermostat.TriggerIndoorTempC = roundFloat(v, 1)
+		}
+		if v, ok := asInt(th["trigger_pc_active_minutes"]); ok {
+			cfg.Thermostat.TriggerPcActiveMinutes = v
+		}
+		if v, ok := asFloat(th["max_continuous_heat_hours"]); ok {
+			cfg.Thermostat.MaxContinuousHeatHours = roundFloat(v, 2)
+		}
+		if v, ok := asFloat(th["coast_before_end_hours"]); ok {
+			cfg.Thermostat.CoastBeforeEndHours = roundFloat(v, 2)
+		}
+		if v, ok := asFloat(th["extreme_cold_outdoor_temp_c"]); ok {
+			cfg.Thermostat.ExtremeColdOutdoorTempC = roundFloat(v, 1)
+		}
+		if v, ok := asInt(th["min_off_cooldown_minutes"]); ok {
+			cfg.Thermostat.MinOffCooldownMinutes = v
+		}
+		if v, ok := asInt(th["lookback_days"]); ok {
+			cfg.Thermostat.LookbackDays = v
+		}
+		cfg.Thermostat = NormalizeThermostatPolicy(cfg.Thermostat)
 	}
 	if err := SaveAppConfig(p, cfg); err != nil {
 		return cfg, err
@@ -312,11 +442,7 @@ func GetAcConfigStatus(acPath string) map[string]any {
 }
 
 func fileExists(p string) bool {
-	if strings.TrimSpace(p) == "" {
-		return false
-	}
-	st, err := os.Stat(p)
-	return err == nil && !st.IsDir()
+	return fileutil.Exists(p)
 }
 
 func parseOptNonNegFloat(v any) *float64 {
@@ -331,19 +457,13 @@ func parseOptNonNegFloat(v any) *float64 {
 }
 
 func asInt(v any) (int, bool) {
-	switch x := v.(type) {
-	case float64:
-		return int(x), true
-	case int:
-		return x, true
-	case int64:
-		return int(x), true
-	default:
-		return 0, false
-	}
+	return conv.AsIntOK(v)
+}
+
+func asFloat(v any) (float64, bool) {
+	return conv.AsFloatOK(v)
 }
 
 func roundFloat(v float64, decimals int) float64 {
-	p := math.Pow10(decimals)
-	return math.Round(v*p) / p
+	return conv.RoundTo(v, decimals)
 }

@@ -10,7 +10,7 @@
 coverage.*
 
 # Runtime data, SQLite databases & media assets
-/data/
+/data
 /assets/
 /cold/
 /screenshots/
@@ -44,3 +44,8 @@ config.local.*
 *.swp
 .DS_Store
 Thumbs.db
+
+# Python bytecode & test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/

@@ -134,6 +134,27 @@ func TestPhase2QueryJournalRulesSessionsAndAssets(t *testing.T) {
 		t.Fatalf("unexpected timeline: %+v", tlResp)
 	}
 
+	// 3b. Boundary query should clamp overlapping events instead of leaking adjacent time.
+	rec = doReq(http.MethodGet, "/api/v1/query/timeline?from=1700000010000&to=1700000050000&merge_gap_sec=60&min_duration_sec=1", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("boundary timeline: %d %s", rec.Code, rec.Body.String())
+	}
+	var boundaryResp struct {
+		BlockCount int `json:"block_count"`
+		Blocks     []struct {
+			StartAt    int64 `json:"start_at"`
+			EndAt      int64 `json:"end_at"`
+			DurationMs int64 `json:"duration_ms"`
+		} `json:"blocks"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &boundaryResp)
+	if boundaryResp.BlockCount != 1 {
+		t.Fatalf("expected 1 clamped block, got %+v", boundaryResp)
+	}
+	if b := boundaryResp.Blocks[0]; b.StartAt != 1700000010000 || b.EndAt != 1700000050000 || b.DurationMs != 35000 {
+		t.Fatalf("unexpected clamped block: %+v", b)
+	}
+
 	// 4. Query summary by domain.
 	rec = doReq(http.MethodGet, "/api/v1/query/summary?from=1700000000000&to=1700000200000&group_by=domain", nil)
 	if rec.Code != http.StatusOK {

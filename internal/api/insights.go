@@ -36,8 +36,10 @@ func (s *Server) handleQueryInsights(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
 	}
+	events = query.ClampEventsToRange(events, fromMs, toMs)
 
-	trendFromMs := toMs - int64(trendDays)*86400*1000
+	loc := time.FixedZone("client", tzOffsetMin*60)
+	trendFromMs := time.UnixMilli(toMs).In(loc).AddDate(0, 0, -trendDays).UnixMilli()
 	if trendFromMs > fromMs {
 		trendFromMs = fromMs
 	}
@@ -46,6 +48,7 @@ func (s *Server) handleQueryInsights(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
 	}
+	trendEvents = query.ClampEventsToRange(trendEvents, trendFromMs, toMs)
 
 	devices, _ := s.db.ListDevices(r.Context())
 	devOS := make(map[string]string, len(devices))

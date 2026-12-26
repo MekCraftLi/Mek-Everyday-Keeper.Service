@@ -26,14 +26,14 @@ func (s *Server) handleEnergyOverview(w http.ResponseWriter, r *http.Request) {
 	paths := s.energySvc.Paths()
 	now := time.Now().Local()
 
-	stats, _ := energy.ComputeDashboardStats(r.Context(), cfg, s.db.Read(), now)
-	acStats, _ := energy.ComputeAcStats(r.Context(), s.db.Read(), now.Unix())
-	samples, _ := energy.QueryMeterSamples(r.Context(), s.db.Read(), rangeKey, 0)
-	recentSamples, _ := energy.QueryMeterSamples(r.Context(), s.db.Read(), rangeKey, 40)
-	acSamples, _ := energy.QueryAcSamples(r.Context(), s.db.Read(), rangeKey, 0, 450)
-	recentAcSamples, _ := energy.QueryAcSamples(r.Context(), s.db.Read(), rangeKey, 40, 0)
-	daily, _ := energy.ComputeDailySummary(r.Context(), s.db.Read(), 30, now.Unix())
-	alerts, _ := energy.QueryRecentAlerts(r.Context(), s.db.Read(), 30)
+	stats, _ := s.energySvc.DashboardStats(r.Context(), cfg, now)
+	acStats, _ := s.energySvc.AcStats(r.Context(), cfg, now)
+	samples, _ := s.energySvc.QueryMeterSamples(r.Context(), rangeKey, 0)
+	recentSamples, _ := s.energySvc.QueryMeterSamples(r.Context(), rangeKey, 40)
+	acSamples, _ := s.energySvc.QueryAcSamples(r.Context(), rangeKey, 0, 450)
+	recentAcSamples, _ := s.energySvc.QueryAcSamples(r.Context(), rangeKey, 40, 0)
+	daily, _ := s.energySvc.DailySummary(r.Context(), 30, now.Unix())
+	alerts, _ := s.energySvc.RecentAlerts(r.Context(), 30)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"server_time":       now.Format("2006-01-02T15:04:05-07:00"),
@@ -63,23 +63,129 @@ func (s *Server) handleEnergyAcDetail(w http.ResponseWriter, r *http.Request) {
 	paths := s.energySvc.Paths()
 	now := time.Now().Local()
 
-	acStats, _ := energy.ComputeAcStats(r.Context(), s.db.Read(), now.Unix())
-	latestRaw := energy.GetLatestAcRawAttributes(r.Context(), s.db.Read())
-	acSamples, _ := energy.QueryAcSamples(r.Context(), s.db.Read(), rangeKey, 0, 450)
-	recentAcSamples, _ := energy.QueryAcSamples(r.Context(), s.db.Read(), rangeKey, 60, 0)
+	acStats, _ := s.energySvc.AcStats(r.Context(), cfg, now)
+	latestRaw := s.energySvc.LatestAcRawAttributes(r.Context())
+	acSamples, _ := s.energySvc.QueryAcSamples(r.Context(), rangeKey, 0, 450)
+	recentAcSamples, _ := s.energySvc.QueryAcSamples(r.Context(), rangeKey, 60, 0)
 	sanitized := energy.SanitizeConfig(cfg)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"server_time":       now.Format("2006-01-02T15:04:05-07:00"),
-		"server_ts":         now.Unix(),
-		"range":             rangeKey,
-		"ac_config_status":  energy.GetAcConfigStatus(paths.AcConfigPath),
-		"ac_stats":          acStats,
-		"latest_raw":        latestRaw,
-		"ac_samples":        acSamples,
-		"recent_ac_samples": recentAcSamples,
-		"sampling":          sanitized["sampling"],
+		"server_time":           now.Format("2006-01-02T15:04:05-07:00"),
+		"server_ts":             now.Unix(),
+		"range":                 rangeKey,
+		"ac_config_status":      energy.GetAcConfigStatus(paths.AcConfigPath),
+		"ac_stats":              acStats,
+		"latest_raw":            latestRaw,
+		"latest_raw_attributes": latestRaw,
+		"ac_samples":            acSamples,
+		"recent_ac_samples":     recentAcSamples,
+		"sampling":              sanitized["sampling"],
 	})
+}
+
+func (s *Server) handleEnergyAcModel(w http.ResponseWriter, r *http.Request) {
+	if s.energySvc == nil {
+		writeError(w, http.StatusServiceUnavailable, "energy_disabled", "energy service not initialized")
+		return
+	}
+	cfg := s.energySvc.Config()
+	now := time.Now().Local()
+
+	var override *energy.ThermostatPolicy
+	q := r.URL.Query()
+	parseFloatParam := func(key string, dst *float64) bool {
+		raw := q.Get(key)
+		if raw == "" {
+			return false
+		}
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return false
+		}
+		*dst = v
+		return true
+	}
+	parseIntParam := func(key string, dst *int) bool {
+		raw := q.Get(key)
+		if raw == "" {
+			return false
+		}
+		v, err := strconv.Atoi(raw)
+		if err != nil {
+			return false
+		}
+		*dst = v
+		return true
+	}
+
+	p := cfg.Thermostat
+	hasOverride := false
+	hasOverride = parseFloatParam("work_start", &p.WorkWindowStartHour) || hasOverride
+	hasOverride = parseFloatParam("work_end", &p.PlannedWorkEndHour) || hasOverride
+	hasOverride = parseFloatParam("target_eco", &p.TargetTempEcoC) || hasOverride
+	hasOverride = parseFloatParam("target_comfort", &p.TargetTempComfortC) || hasOverride
+	hasOverride = parseFloatParam("trigger_temp", &p.TriggerIndoorTempC) || hasOverride
+	hasOverride = parseIntParam("trigger_pc_min", &p.TriggerPcActiveMinutes) || hasOverride
+	hasOverride = parseFloatParam("max_heat_hours", &p.MaxContinuousHeatHours) || hasOverride
+	hasOverride = parseFloatParam("coast_hours", &p.CoastBeforeEndHours) || hasOverride
+	hasOverride = parseFloatParam("extreme_cold", &p.ExtremeColdOutdoorTempC) || hasOverride
+	hasOverride = parseIntParam("cooldown_min", &p.MinOffCooldownMinutes) || hasOverride
+	hasOverride = parseIntParam("lookback_days", &p.LookbackDays) || hasOverride
+	if hasOverride {
+		p = energy.NormalizeThermostatPolicy(p)
+		override = &p
+	}
+
+	report, err := s.energySvc.AcThermalModel(r.Context(), cfg, override, now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "model_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (s *Server) handleEnergyAcFeedback(w http.ResponseWriter, r *http.Request) {
+	if s.energySvc == nil {
+		writeError(w, http.StatusServiceUnavailable, "energy_disabled", "energy service not initialized")
+		return
+	}
+	var req struct {
+		Kind string `json:"kind"`
+		Note string `json:"note"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	switch req.Kind {
+	case "cold", "comfort", "warm", "vent":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_kind", "kind must be cold|comfort|warm|vent")
+		return
+	}
+	nowTS := time.Now().Unix()
+	latest, _ := s.energySvc.LastAcSample(r.Context(), "WHERE ok = 1")
+	rec := energy.ThermalFeedbackRecord{
+		CreatedAt: energy.FormatLocalTS(nowTS),
+		TS:        nowTS,
+		Kind:      req.Kind,
+	}
+	if latest != nil {
+		rec.IndoorTemp = latest.IndoorTemp
+		rec.OutdoorTemp = latest.OutdoorTemp
+		rec.TargetTemp = latest.TargetTemp
+	}
+	if req.Note != "" {
+		n := req.Note
+		rec.Note = &n
+	}
+	id, err := s.energySvc.InsertThermalFeedback(r.Context(), &rec)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
+		return
+	}
+	rec.ID = id
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "feedback": rec})
 }
 
 func (s *Server) handleEnergySample(w http.ResponseWriter, r *http.Request) {
@@ -91,15 +197,15 @@ func (s *Server) handleEnergySample(w http.ResponseWriter, r *http.Request) {
 	cfg := s.energySvc.Config()
 	cooldown := cfg.Sampling.ManualCooldownSeconds
 	if !force && cooldown > 0 {
-		if latest, err := energy.GetLastMeterSample(r.Context(), s.db.Read(), false); err == nil && latest != nil {
+		if latest, err := s.energySvc.LastMeterSample(r.Context(), false); err == nil && latest != nil {
 			elapsed := time.Now().Unix() - latest.TS
 			if elapsed >= 0 && elapsed < int64(cooldown) {
 				rem := int64(cooldown) - elapsed
 				writeJSON(w, http.StatusTooManyRequests, map[string]any{
-					"ok":            false,
-					"error_type":    "cooldown",
-					"retry_after":   rem,
-					"message":       fmt.Sprintf("距离上次采样仅过去 %ds，请 %ds 后再试", elapsed, rem),
+					"ok":          false,
+					"error_type":  "cooldown",
+					"retry_after": rem,
+					"message":     fmt.Sprintf("距离上次采样仅过去 %ds，请 %ds 后再试", elapsed, rem),
 				})
 				return
 			}
@@ -177,7 +283,11 @@ func (s *Server) handleEnergyPutConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEnergyExportCSV(w http.ResponseWriter, r *http.Request) {
-	rows, err := energy.QueryAllMeterSamplesExport(r.Context(), s.db.Read())
+	if s.energySvc == nil {
+		writeError(w, http.StatusServiceUnavailable, "energy_disabled", "energy service not initialized")
+		return
+	}
+	rows, err := s.energySvc.ExportMeterSamples(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return
@@ -221,7 +331,11 @@ func (s *Server) handleEnergyExportCSV(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEnergyAcExportCSV(w http.ResponseWriter, r *http.Request) {
-	rows, err := energy.QueryAllAcSamplesExport(r.Context(), s.db.Read())
+	if s.energySvc == nil {
+		writeError(w, http.StatusServiceUnavailable, "energy_disabled", "energy service not initialized")
+		return
+	}
+	rows, err := s.energySvc.ExportAcSamples(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db_error", err.Error())
 		return

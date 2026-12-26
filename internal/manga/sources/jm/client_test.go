@@ -51,3 +51,10 @@ func TestDecryptDataAES256ECB(t *testing.T) {
 		t.Fatalf("unexpected decrypted payload: %#v", dec)
 	}
 }
+
+func TestFavoritesNewestFirst(t *testing.T) {
+	c := New(t.TempDir(), nil)
+	if !c.FavoritesNewestFirst() {
+		t.Fatal("expected JM favorites pages to be newest-first")
+	}
+}

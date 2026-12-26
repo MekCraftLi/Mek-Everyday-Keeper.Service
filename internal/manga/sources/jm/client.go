@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/conv"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/manga/clashproxy"
 )
@@ -57,6 +59,7 @@ var DefaultImgHosts = []string{
 var (
 	htmlTagRe = regexp.MustCompile(`<[^>]*>`)
 	digitsRe  = regexp.MustCompile(`\D+`)
+	jmCodeRe  = regexp.MustCompile(`(?i)^\s*(?:jm[\s_-]*)?(\d+)\s*$`)
 )
 
 type persistedConfig struct {
@@ -87,6 +90,7 @@ type Client struct {
 	pageDir     string
 	proxy       *clashproxy.Selector
 	cache       *manga.TTLCache
+	httpClient  *http.Client
 
 	mu        sync.RWMutex
 	host      string
@@ -154,9 +158,14 @@ func (c *Client) saveSessionLocked() {
 	_ = os.WriteFile(c.sessionPath, raw, 0o600)
 }
 
-func (c *Client) ID() string          { return "jm" }
-func (c *Client) Name() string        { return "JMComic2" }
-func (c *Client) Description() string { return "禁漫天堂 · 匿名浏览/登录收藏夹/多线路测速" }
+func (c *Client) ID() string   { return "jm" }
+func (c *Client) Name() string { return "JMComic2" }
+func (c *Client) Description() string {
+	return "禁漫天堂 · 匿名浏览/登录收藏夹/多线路测速"
+}
+
+// FavoritesNewestFirst reports that JM favorites pages are ordered newest-first.
+func (c *Client) FavoritesNewestFirst() bool { return true }
 
 func (c *Client) Capabilities() manga.SourceCapabilities {
 	return manga.SourceCapabilities{
@@ -344,7 +353,10 @@ func (c *Client) callOnce(ctx context.Context, host, method, pathname string, pa
 	}
 	c.mu.RUnlock()
 
-	httpClient := c.proxy.HTTPClient(timeout)
+	httpClient := c.httpClient
+	if httpClient == nil {
+		httpClient = c.proxy.HTTPClient(timeout)
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		c.proxy.ReportResult(false)
@@ -715,8 +727,41 @@ func (c *Client) Search(ctx context.Context, query, order string, page int) (*ma
 	if page <= 0 {
 		page = 1
 	}
+	trimmed := strings.TrimSpace(query)
+	if m := jmCodeRe.FindStringSubmatch(trimmed); m != nil {
+		digits := m[1]
+		detail, err := c.Detail(ctx, digits)
+		if err == nil && detail != nil {
+			id := detail.ID
+			if id == "" {
+				id = digits
+			}
+			return &manga.ComicListPage{
+				SourceID: "jm",
+				Items: []manga.ComicSummary{{
+					ID:       id,
+					SourceID: "jm",
+					Title:    detail.Title,
+					Author:   detail.Author,
+					Tags:     detail.Tags,
+					CoverURL: detail.CoverURL,
+					Pages:    detail.TotalPages,
+					Likes:    detail.Likes,
+					Views:    detail.Views,
+					Finished: detail.Finished,
+				}},
+				Total:   1,
+				Page:    1,
+				Pages:   1,
+				HasMore: false,
+			}, nil
+		}
+		if err != nil && !errors.Is(err, manga.ErrNotFound) {
+			return nil, err
+		}
+	}
 	params := map[string]string{
-		"search_query": strings.TrimSpace(query),
+		"search_query": trimmed,
 		"page":         strconv.Itoa(page),
 	}
 	if order != "" {
@@ -1510,85 +1555,8 @@ func stripHTML(s string) string {
 	return strings.TrimSpace(strings.ReplaceAll(s, "\u00a0", " "))
 }
 
-func asString(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return x
-	case float64:
-		if x == float64(int64(x)) {
-			return strconv.FormatInt(int64(x), 10)
-		}
-		return strconv.FormatFloat(x, 'f', -1, 64)
-	case int:
-		return strconv.Itoa(x)
-	case int64:
-		return strconv.FormatInt(x, 10)
-	case bool:
-		if x {
-			return "true"
-		}
-		return "false"
-	default:
-		return ""
-	}
-}
-
-func asInt(v any) int {
-	switch x := v.(type) {
-	case float64:
-		return int(x)
-	case int:
-		return x
-	case int64:
-		return int(x)
-	case string:
-		n, _ := strconv.Atoi(strings.TrimSpace(x))
-		return n
-	default:
-		return 0
-	}
-}
-
-func asFloat(v any) float64 {
-	switch x := v.(type) {
-	case float64:
-		return x
-	case int:
-		return float64(x)
-	case string:
-		f, _ := strconv.ParseFloat(strings.TrimSpace(x), 64)
-		return f
-	default:
-		return 0
-	}
-}
-
-func asBool(v any) bool {
-	switch x := v.(type) {
-	case bool:
-		return x
-	case float64:
-		return x != 0
-	case string:
-		s := strings.ToLower(strings.TrimSpace(x))
-		return s == "true" || s == "1" || s == "yes"
-	default:
-		return false
-	}
-}
-
-func asStringSlice(v any) []string {
-	arr, ok := v.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(arr))
-	for _, it := range arr {
-		if s := strings.TrimSpace(asString(it)); s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
-}
+func asString(v any) string        { return conv.AsString(v) }
+func asInt(v any) int              { return conv.AsInt(v) }
+func asFloat(v any) float64        { return conv.AsFloat(v) }
+func asBool(v any) bool            { return conv.AsBool(v) }
+func asStringSlice(v any) []string { return conv.AsStringSlice(v) }

@@ -167,12 +167,12 @@ func (s *Server) handleQuerySummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"from":        fromMs,
-		"to":          toMs,
-		"group_by":    groupBy,
-		"total_ms":    totalMs,
-		"bucket_cnt":  len(buckets),
-		"buckets":     buckets,
+		"from":       fromMs,
+		"to":         toMs,
+		"group_by":   groupBy,
+		"total_ms":   totalMs,
+		"bucket_cnt": len(buckets),
+		"buckets":    buckets,
 	})
 }
 
@@ -192,15 +192,15 @@ func (s *Server) handleQueryTimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	blocks := query.BuildTimeline(rawEvents, mergeGapMs, minDurMs)
+	blocks := query.BuildTimeline(query.ClampEventsToRange(rawEvents, fromMs, toMs), mergeGapMs, minDurMs)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"from":             fromMs,
-		"to":               toMs,
-		"raw_event_count":  len(rawEvents),
-		"block_count":      len(blocks),
-		"merge_gap_ms":     mergeGapMs,
-		"min_duration_ms":  minDurMs,
-		"blocks":           blocks,
+		"from":            fromMs,
+		"to":              toMs,
+		"raw_event_count": len(rawEvents),
+		"block_count":     len(blocks),
+		"merge_gap_ms":    mergeGapMs,
+		"min_duration_ms": minDurMs,
+		"blocks":          blocks,
 	})
 }
 

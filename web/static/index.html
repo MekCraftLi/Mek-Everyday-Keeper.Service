@@ -1,257 +1,318 @@
-<!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<!doctype html>
+<html lang="zh-CN" data-theme="graphite">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Everyday Keeper · Personal Telemetry</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#09111f">
+  <title>Everyday Keeper</title>
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/layout.css">
+  <link rel="stylesheet" href="/css/components.css">
+  <link rel="stylesheet" href="/css/views-ext.css">
+  <link rel="stylesheet" href="/css/instruments.css">
   <script src="/vendor/echarts.min.js" defer></script>
+  <script type="module" src="/js/main.js"></script>
 </head>
 <body>
-  <div class="shell">
-    <!-- Left Navigation Rail (Desktop) / Bottom Tab Bar (Mobile) -->
-    <aside class="rail" aria-label="主导航">
-      <div class="rail-brand">
-        <span class="brand-mark" id="brand-mark"></span>
-        <div class="brand-copy">
-          <div class="brand-name">Everyday Keeper</div>
-          <div class="brand-meta" id="srv-meta">连接中…</div>
+  <svg class="symbols" aria-hidden="true" width="0" height="0"><defs>
+    <symbol id="i-now" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+    <symbol id="i-days" viewBox="0 0 24 24"><path d="M4 5h16v16H4zM8 3v4m8-4v4M4 10h16m-12 5h3m2 0h3"/></symbol>
+    <symbol id="i-memory" viewBox="0 0 24 24"><path d="M3 5h18v15H3zM3 17l5-5 4 4 3-3 6 6M15 9h1"/></symbol>
+    <symbol id="i-machines" viewBox="0 0 24 24"><path d="M3 4h18v13H3ZM8 21h8m-4-4v4"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10l9-7 9 7v11h-7v-7h-4v7H3Z"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M16 16l5 5M18 10a8 8 0 1 1-16 0a8 8 0 0 1 16 0"/></symbol>
+    <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1 1m14 14 1 1M4 20l1-1M19 5l1-1M18 12a6 6 0 1 1-12 0a6 6 0 1 1 12 0"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 10a9 9 0 1 0-2 8m2-14v6h-6"/></symbol>
+    <symbol id="i-token" viewBox="0 0 24 24"><path d="M10 14a5 5 0 1 1-1-1L19 3h3v4h-3v3h-4z"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 8V4h5m6 0h5v4M4 16v4h5m6 0h5v-4M4 12h16"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4l13 8-13 8z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 15A9 9 0 0 1 9 3a9.5 9.5 0 1 0 11 12Z"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-13h-7z"/></symbol>
+    <symbol id="i-air" viewBox="0 0 24 24"><path d="M3 7h11a2.5 2.5 0 1 0-2-4M2 12h17a2 2 0 1 0-2-3M5 17h9a2.5 2.5 0 1 1-2 4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><path d="M12 7v5l3 2M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M7 2h10v20H7zm4 17h2"/></symbol>
+    <symbol id="i-signal" viewBox="0 0 24 24"><path d="M4 19v-4m5 4v-8m6 8V7m5 12V3"/></symbol>
+    <symbol id="i-tune" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0m6 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 7h3l2-2h6l2 2h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Zm8 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/></symbol>
+    <symbol id="i-router" viewBox="0 0 24 24"><path d="M3 14h18v6H3ZM7 17h.01M11 17h.01M16 17h3M7 14V7m10 7V5M4.5 9.5a3.5 3.5 0 0 1 5 0M14.5 7.5a3.5 3.5 0 0 1 5 0"/></symbol>
+  </defs></svg>
+  <a class="skip" href="#workspace-main">跳至内容</a>
+  <div id="app">
+    <header class="mast">
+      <div class="wrap pulse">
+        <button id="btn-spine-expand" title="展开近 24 小时时间轨"><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg> 24h</button>
+        <div class="band">
+          <svg id="spine-svg" viewBox="0 0 1200 48" preserveAspectRatio="none" tabindex="0" role="slider" aria-label="近 24 小时，方向键选择时刻，回车查看" aria-valuemin="0" aria-valuemax="1440"></svg>
+          <output id="spine-hover-readout" hidden></output>
+        </div>
+        <span class="now-pin">NOW <time id="wall-time"></time></span>
+      </div>
+      <div class="wrap menu">
+        <a class="brand" href="#/now"><svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true"><path d="M29 22a13 13 0 1 1-3-14" stroke="var(--v-live)" stroke-width="4.5" stroke-linecap="round"/><path d="M12 19h5l4-6 4 6h8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/></svg>Everyday Keeper</a>
+        <nav id="nav-rail" aria-label="工作区">
+          <a data-route="now" href="#/now"><svg class="icon" aria-hidden="true"><use href="#i-now"/></svg>此刻</a>
+          <a data-route="days" href="#/days"><svg class="icon" aria-hidden="true"><use href="#i-days"/></svg>日子</a>
+          <a data-route="memory" href="#/memory"><svg class="icon" aria-hidden="true"><use href="#i-memory"/></svg>记忆</a>
+          <a data-route="machines" href="#/machines/devices"><svg class="icon" aria-hidden="true"><use href="#i-machines"/></svg>机器</a>
+          <a data-route="home" href="#/home/energy"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>屋子</a>
+        </nav>
+        <div class="tools">
+          <button id="btn-palette" class="tool" title="搜索命令 (Ctrl K)" aria-label="搜索命令 (Ctrl K)"><svg class="icon" aria-hidden="true"><use href="#i-palette"/></svg></button><button id="btn-refresh" class="tool" title="刷新" aria-label="刷新"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button><button id="btn-theme" class="tool" title="切换明暗主题" aria-label="切换明暗主题"><svg class="icon" aria-hidden="true"><use href="#i-theme"/></svg></button><button id="btn-rail-token" class="tool" title="访问令牌" aria-label="访问令牌"><svg class="icon" aria-hidden="true"><use href="#i-token"/></svg></button>
         </div>
       </div>
-
-      <nav class="rail-nav">
-        <button class="nav-btn active" data-tab="overview">
-          <span class="nav-icon" data-ico="layout-dashboard"></span>
-          <span class="nav-label">今日洞察</span>
-        </button>
-        <button class="nav-btn" data-tab="timeline">
-          <span class="nav-icon" data-ico="gantt-chart"></span>
-          <span class="nav-label">时间轴</span>
-        </button>
-        <button class="nav-btn" data-tab="gallery">
-          <span class="nav-icon" data-ico="image"></span>
-          <span class="nav-label">视觉归档</span>
-        </button>
-        <button class="nav-btn" data-tab="telemetry">
-          <span class="nav-icon" data-ico="activity"></span>
-          <span class="nav-label">硬件链路</span>
-        </button>
-        <button class="nav-btn" data-tab="journal">
-          <span class="nav-icon" data-ico="book-open"></span>
-          <span class="nav-label">日记专注</span>
-        </button>
-        <button class="nav-btn" data-tab="energy">
-          <span class="nav-icon" data-ico="zap"></span>
-          <span class="nav-label">电表空调</span>
-        </button>
-      </nav>
-
-      <div class="rail-footer">
-        <div class="focus-mini" id="sidebar-focus">
-          <div class="focus-mini-head">
-            <span data-ico="clock" data-size="13"></span>
-            <span>快捷专注计时</span>
+    </header>
+    <main class="wrap" id="workspace-main" tabindex="-1">
+      <div class="titlebar">
+        <h1 id="tb-title">此刻</h1>
+        <nav id="subnav-slot" aria-label="分区" hidden>
+          <a data-route="machines/devices" href="#/machines/devices" hidden>设备</a>
+          <a data-route="machines/services" href="#/machines/services" hidden>服务</a>
+          <a data-route="machines/telemetry" href="#/machines/telemetry" hidden>遥测</a>
+          <a data-route="machines/net" href="#/machines/net" hidden>Mek-Net</a>
+          <a data-route="machines/storage" href="#/machines/storage" hidden>存储</a>
+          <a data-route="machines/env" href="#/machines/env" hidden>环境</a>
+          <a data-route="machines/apps" href="#/machines/apps" hidden>应用词典</a>
+          <a data-route="home/energy" href="#/home/energy" hidden>电表</a>
+          <a data-route="home/ac" href="#/home/ac" hidden>空调</a>
+          <a data-route="home/lab" href="#/home/lab" hidden>热力学</a>
+          <a data-route="home/camera" href="#/home/camera" hidden>相机</a>
+        </nav>
+        <span class="spacer"></span>
+        <div class="controls">
+          <div id="time-ctrl" class="seg-group" role="group" aria-label="时间范围">
+            <button data-range="today">今天</button><button data-range="24h">24h</button><button data-range="7d">7天</button><button data-range="30d">30天</button>
           </div>
-          <div class="focus-mini-row">
-            <input id="quick-session-title" type="text" placeholder="正在专注的事…" />
-            <button id="btn-session-toggle" class="icon-btn primary-icon" title="开始/结束专注">
-              <span id="session-toggle-ico" data-ico="play" data-size="14"></span>
-            </button>
+          <div class="dates">
+            <button id="time-prev-day" class="tool" title="前一天" aria-label="前一天"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+            <input type="date" id="time-date-input" aria-label="日期">
+            <button id="time-next-day" class="tool" title="后一天" aria-label="后一天"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
           </div>
+          <select id="device-lens-select" aria-label="设备"></select>
         </div>
-
-        <div class="rail-actions">
-          <button class="ghost-btn sm" id="btn-theme" title="切换明暗主题">
-            <span id="theme-ico" data-ico="sun" data-size="14"></span>
-            <span id="theme-lbl">浅色</span>
-          </button>
-          <button class="ghost-btn sm" id="btn-open-settings" title="连接与令牌设置">
-            <span data-ico="settings" data-size="14"></span>
-            <span>配置</span>
-          </button>
+        <div class="focus-ctrl">
+          <button id="focus-menu" popovertarget="focus-box"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span id="focus-label">开始专注</span><span id="rail-focus-time" class="num"></span></button>
+          <div popover id="focus-box">
+            <label for="rail-focus-input">专注主题</label>
+            <input id="rail-focus-input" placeholder="正在专注的事…" autocomplete="off">
+            <div class="row"><button id="rail-backfill-quick">补录时段</button><button id="rail-focus-toggle" class="btn-primary">开始</button></div>
+          </div>
         </div>
       </div>
-    </aside>
+      <div role="status" id="sync-note" hidden></div>
+      <div id="view-root" aria-live="off"><div class="stage empty-line" role="status">正在读取记录…</div></div>
+    </main>
+    <footer class="wrap foot">
+      <button id="sys-status">服务状态</button><span id="ledger-ver"></span><span id="ledger-uptime"></span>
+      <span class="spacer"></span><button id="btn-toggle-l3" role="switch" aria-checked="false">原始数据</button>
+      <button id="btn-dock-toggle" aria-expanded="false" aria-controls="echo-dock">请求日志</button>
+    </footer>
+  </div>
 
-    <!-- Main Content Workspace -->
-    <div class="workspace">
-      <!-- Slim Unified Command Header -->
-      <header class="cmd-header">
-        <div class="cmd-row">
-          <!-- Left: Unified Live Presence Indicator -->
-          <div class="presence-bar" id="presence-bar">
-            <span class="pulse-dot offline" id="presence-dot"></span>
-            <span class="presence-summary" id="presence-summary">正在连接个人遥测服务…</span>
-            <div class="presence-devices" id="presence-devices"></div>
-          </div>
+  <aside id="inspector-drawer" class="drawer" data-open="false" aria-hidden="true" aria-label="检视抽屉">
+    <header class="drawer-head">
+      <button type="button" class="btn btn-icon" id="drawer-back" data-drawer-back disabled aria-label="返回上一级">←</button>
+      <div class="drawer-crumb">
+        <span class="panel-num num" id="drawer-kind">检视</span>
+        <h2 class="drawer-title" id="drawer-title">时刻剖面</h2>
+      </div>
+      <button type="button" class="btn btn-icon" id="drawer-close" data-close aria-label="关闭检视抽屉">✕</button>
+    </header>
 
-          <!-- Right: Date, Scope, Device, Actions -->
-          <div class="cmd-controls">
-            <div class="segmented" id="device-seg" role="group" aria-label="设备筛选">
-              <button class="seg-btn active" data-dev="">全部</button>
-            </div>
+    <div class="drawer-tabs" data-tabs>
+      <div class="tabs" role="tablist" aria-label="检视标签">
+        <button type="button" class="tab" role="tab" id="tab-overview" data-drawer-tab="overview" aria-selected="true" aria-controls="tabpanel-overview">概览</button>
+        <button type="button" class="tab" role="tab" id="tab-relations" data-drawer-tab="relations" aria-selected="false" aria-controls="tabpanel-relations" >关联</button>
+        <button type="button" class="tab" role="tab" id="tab-raw" data-drawer-tab="raw" aria-selected="false" aria-controls="tabpanel-raw" >原始 JSON</button>
+      </div>
 
-            <div class="date-stepper">
-              <button class="icon-btn" id="btn-prev-day" title="前一天">
-                <span data-ico="chevron-left" data-size="15"></span>
-              </button>
-              <input id="date-picker" type="date" aria-label="选择日期" />
-              <button class="icon-btn" id="btn-next-day" title="后一天">
-                <span data-ico="chevron-right" data-size="15"></span>
-              </button>
-              <button class="text-btn" id="btn-today">今天</button>
-            </div>
+      <div class="drawer-body">
+        <section class="tabpanel" role="tabpanel" id="tabpanel-overview" aria-labelledby="tab-overview"></section>
+        <section class="tabpanel" role="tabpanel" id="tabpanel-relations" aria-labelledby="tab-relations" hidden></section>
+        <section class="tabpanel" role="tabpanel" id="tabpanel-raw" aria-labelledby="tab-raw" hidden></section>
+      </div>
+    </div>
 
-            <div class="segmented" id="range-seg" role="group" aria-label="统计周期">
-              <button class="seg-btn active" data-range="day">单日</button>
-              <button class="seg-btn" data-range="7d">7 天</button>
-            </div>
+    <footer class="drawer-foot">
+      <span class="muted" id="drawer-depth"></span>
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-xs" id="drawer-close-foot">关闭 (Esc)</button>
+    </footer>
+  </aside>
 
-            <button class="icon-btn" id="btn-auto-refresh" title="切换 30 秒自动刷新">
-              <span data-ico="radio" data-size="15"></span>
-            </button>
-            <button class="icon-btn" id="btn-refresh" title="立即刷新">
-              <span data-ico="refresh" data-size="15"></span>
-            </button>
-            <button class="icon-btn mobile-only" id="btn-mobile-settings" title="连接配置">
-              <span data-ico="settings" data-size="15"></span>
-            </button>
-          </div>
+  <!-- ═══════════ 底部原始回声 Dock ═══════════ -->
+  <section id="echo-dock" class="dock" data-open="false" aria-hidden="true" aria-label="原始回声">
+    <header class="dock-head">
+      <div class="dock-title">
+        <span class="caps">ECHO</span>
+        <span>原始回声</span>
+        <span class="badge badge-raw">[RAW]</span>
+      </div>
+      <div class="dock-filters" role="group" aria-label="回声筛选">
+        <button type="button" class="chip" aria-pressed="true" data-echo-filter="all">全部</button>
+        <button type="button" class="chip" aria-pressed="false" data-echo-filter="err">仅错误</button>
+        <button type="button" class="chip" aria-pressed="false" data-echo-filter="slow">慢 &gt;500ms</button>
+        <input class="input input-xs" id="dock-search" type="search" placeholder="过滤路径…" aria-label="过滤路径">
+        <label class="chip" style="cursor:pointer"><input type="checkbox" id="dock-redact" checked> cURL 脱敏</label>
+      </div>
+      <button type="button" class="btn btn-icon" id="dock-close" data-close aria-label="关闭原始回声">✕</button>
+    </header>
+
+    <div class="dock-body">
+      <div class="echo-row echo-head" aria-hidden="true">
+        <span>#</span><span class="is-optional">时刻</span><span>方法</span><span>路径</span><span>状态</span><span>耗时</span><span class="is-optional">大小</span><span>操作</span>
+      </div>
+      <ol class="echo-list" id="dock-list"></ol>
+    </div>
+
+    <footer class="dock-foot">
+      <span class="caps" id="dock-count">0 / 50</span>
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-xs btn-ghost" id="dock-clear">清空</button>
+    </footer>
+  </section>
+
+  <!-- ═══════════ 命令面板 ═══════════ -->
+  <div id="cmd-palette" class="overlay palette" data-open="false" aria-hidden="true" role="dialog" aria-modal="true" aria-label="命令面板">
+    <div class="palette-box">
+      <div class="palette-input-row">
+        <span class="palette-glyph num">⌘K</span>
+        <input class="palette-input" id="cmd-input" aria-label="搜索命令" type="search" placeholder="搜索工作区、快捷操作、模型仿真、导出…" autocomplete="off" spellcheck="false"
+               role="combobox" aria-expanded="true" aria-controls="cmd-list" aria-autocomplete="list">
+        <kbd>Esc</kbd>
+      </div>
+      <div class="palette-list" id="cmd-list" role="listbox" aria-label="命令"></div>
+      <footer class="palette-foot">
+        <span>↑↓ 选择</span><span>↵ 执行</span><span>Esc 关闭</span>
+        <span class="spacer"></span><span id="palette-count">0 条</span>
+      </footer>
+    </div>
+  </div>
+
+  <!-- ═══════════ 令牌闸门 ═══════════ -->
+  <div id="token-gate" class="overlay gate" data-open="false" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="gate-title">
+    <div class="gate-box">
+      <div class="gate-scene">
+        <span class="brand"><svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true"><path d="M29 22a13 13 0 1 1-3-14" stroke="var(--v-live)" stroke-width="4.5" stroke-linecap="round"/><path d="M12 19h5l4-6 4 6h8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/></svg>Everyday Keeper</span>
+        <div id="gate-clock"></div>
+      </div>
+      <div class="gate-form">
+        <h2 id="gate-title">连接日常记录</h2>
+        <p id="gate-reason" role="status"></p>
+        <label for="gate-token">访问令牌</label>
+        <div class="input-group">
+          <input id="gate-token" type="password" name="token" autocomplete="off" spellcheck="false" placeholder="粘贴服务端令牌…">
+          <button id="gate-toggle" aria-pressed="false">显示</button>
         </div>
+        <button class="btn-primary" id="gate-save">进入 Everyday Keeper</button>
+        <div class="row"><button id="gate-clear">清除令牌</button><button id="gate-cancel">取消</button></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 快照灯箱 -->
+  <div id="lightbox-modal" class="overlay lightbox" data-open="false" aria-hidden="true" role="dialog" aria-modal="true" aria-label="快照灯箱">
+    <header class="lightbox-top">
+      <button type="button" class="btn btn-icon" id="lb-close" data-close aria-label="关闭灯箱">✕</button>
+      <span class="num" id="lb-title">快照</span>
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-xs" id="lb-prev">◀ 上一张</button>
+      <button type="button" class="btn btn-xs" id="lb-next">下一张 ▶</button>
+      <button type="button" class="btn btn-xs" id="lb-download">下载</button>
+      <button type="button" class="btn btn-xs" id="lb-copy-uri">复制引用</button>
+      <button type="button" class="btn btn-xs btn-primary" id="lb-to-journal">写进日记</button>
+    </header>
+
+    <div class="lightbox-stage">
+      <figure class="lightbox-figure">
+        <img id="lb-img" alt="capture preview">
+      </figure>
+      <aside class="lightbox-notes" id="lb-side" aria-label="标注">
+        <div class="lb-notes-head">
+          <span class="caps">标注与 OCR</span>
+          <span class="badge badge-muted" id="lb-notes-count">0</span>
+        </div>
+        <ol class="lb-notes-list" id="lb-annotations"></ol>
+        <form class="lb-note-form" id="lb-note-form">
+          <label class="field">
+            <span class="field-label">类型</span>
+            <select class="select" id="lb-ann-kind">
+              <option value="note">note · 备注</option>
+              <option value="ocr">ocr · 屏幕文本</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">新增标注</span>
+            <textarea class="input textarea" id="lb-ann-content" rows="3" placeholder="记录屏幕重点或 OCR 文本…"></textarea>
+          </label>
+          <button type="submit" class="btn btn-xs btn-primary" id="lb-ann-save">添加标注</button>
+        </form>
+      </aside>
+    </div>
+
+    <footer class="lightbox-info" id="lb-meta"></footer>
+  </div>
+
+  <!-- ═══════════ 补录 / 编辑标签弹窗 ═══════════ -->
+  <div id="backfill-modal" class="overlay modal" data-open="false" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="bf-modal-title">
+    <div class="modal-box">
+      <header class="modal-head">
+        <svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>
+        <h2 class="modal-title" id="bf-modal-title">添加时间段标签</h2>
+        <button type="button" class="btn btn-icon" id="bf-close" data-close aria-label="关闭补录弹窗">✕</button>
       </header>
 
-      <div id="error-banner" class="error-strip hidden"></div>
-
-      <!-- TAB 1: Overview (Editorial Asymmetric Insights) -->
-      <main class="view active" id="view-overview">
-        <div id="overview-root" class="overview-layout"></div>
-      </main>
-
-      <!-- TAB 2: Timeline Studio (Full-Bleed ManicTime Multi-Track + Inspector + Ledger) -->
-      <main class="view" id="view-timeline">
-        <div id="timeline-root" class="timeline-studio"></div>
-      </main>
-
-      <!-- TAB 3: Visual Archive (Chaptered Capture Gallery) -->
-      <main class="view" id="view-gallery">
-        <div id="gallery-root" class="gallery-layout"></div>
-      </main>
-
-      <!-- TAB 4: Telemetry & Network (Synchronized ECharts + Health Matrix) -->
-      <main class="view" id="view-telemetry">
-        <div id="telemetry-root" class="telemetry-layout"></div>
-      </main>
-
-      <!-- TAB 5: Journal & Focus (Two-Pane Writer + Session Log) -->
-      <main class="view" id="view-journal">
-        <div id="journal-root" class="journal-layout"></div>
-      </main>
-
-      <!-- TAB 6: Energy & Climate (Integrated Native View) -->
-      <main class="view" id="view-energy">
-        <div id="energy-root" class="energy-layout"></div>
-      </main>
-    </div>
-  </div>
-
-  <!-- Connection & Token Settings Modal -->
-  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-scrim" id="settings-close-bg"></div>
-    <div class="modal-sheet modal-sm">
-      <div class="modal-head">
-        <div class="modal-title">
-          <span data-ico="key" data-size="16"></span>
-          <span>服务鉴权与界面设置</span>
-        </div>
-        <button class="icon-btn" id="settings-close"><span data-ico="x" data-size="16"></span></button>
-      </div>
-      <div class="modal-body-stack">
-        <label class="field-label" for="token-input">Bearer Token</label>
-        <input id="token-input" type="password" placeholder="粘贴服务端 Auth Token" autocomplete="off" />
-        <p class="field-hint">令牌仅保存在当前浏览器 localStorage，用于授权查询本机与手机遥测数据。</p>
-        <div class="modal-footer-row">
-          <button class="ghost-btn" id="btn-modal-theme">
-            <span data-ico="sun" data-size="14"></span> 切换明暗主题
-          </button>
-          <button class="primary-btn" id="btn-save-token">保存并连接</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Full-Screen Lightbox Modal -->
-  <div id="lightbox" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-scrim" id="lightbox-close-bg"></div>
-    <div class="modal-sheet modal-xl">
-      <div class="modal-head">
-        <span class="modal-title" id="lb-title">快照详情</span>
-        <div class="modal-actions">
-          <button class="ghost-btn sm" id="lb-prev"><span data-ico="chevron-left" data-size="14"></span> 上一张</button>
-          <button class="ghost-btn sm" id="lb-next">下一张 <span data-ico="chevron-right" data-size="14"></span></button>
-          <button class="ghost-btn sm" id="lb-copy-uri"><span data-ico="copy" data-size="14"></span> 复制引用</button>
-          <button class="icon-btn" id="lb-close"><span data-ico="x" data-size="16"></span></button>
-        </div>
-      </div>
-      <div class="lb-layout">
-        <div class="lb-stage">
-          <img id="lb-img" alt="capture preview" />
-        </div>
-        <aside class="lb-inspector">
-          <div id="lb-meta" class="meta-list"></div>
-          <div class="divider"></div>
-          <div class="section-micro">标注与 OCR 备注</div>
-          <div id="lb-annotations" class="ann-list"></div>
-          <div class="ann-form">
-            <input id="lb-ann-kind" type="text" value="note" placeholder="类型: note / ocr" />
-            <textarea id="lb-ann-content" rows="3" placeholder="记录屏幕重点或标签…"></textarea>
-            <button id="lb-ann-save" class="primary-btn sm">添加标注</button>
-          </div>
-        </aside>
-      </div>
-    </div>
-  </div>
-
-  <!-- Backfill / Manual Activity Label Session Modal -->
-  <div id="backfill-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-scrim" id="bf-close-bg"></div>
-    <div class="modal-sheet modal-sm">
-      <div class="modal-head">
-        <div class="modal-title"><span data-ico="tag" data-size="15"></span><span id="bf-modal-title">添加时间段标签</span></div>
-        <button class="icon-btn" id="bf-close"><span data-ico="x" data-size="16"></span></button>
-      </div>
-      <div class="modal-body-stack">
-        <div class="quick-refs" id="bf-presets">
-          <button type="button" class="ref-chip" data-title="吃饭" data-tag="life,meal">吃饭</button>
-          <button type="button" class="ref-chip" data-title="睡觉" data-tag="life,sleep">睡觉</button>
-          <button type="button" class="ref-chip" data-title="通勤" data-tag="life,commute">通勤</button>
-          <button type="button" class="ref-chip" data-title="休息" data-tag="life,rest">休息</button>
-          <button type="button" class="ref-chip" data-title="学习" data-tag="study">学习</button>
-          <button type="button" class="ref-chip" data-title="运动" data-tag="health">运动</button>
-          <button type="button" class="ref-chip" data-title="会议" data-tag="meeting">会议</button>
-          <button type="button" class="ref-chip" data-title="专注工作" data-tag="focus">专注工作</button>
-        </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-          <div>
-            <label class="field-label" for="bf-start-time">开始时间</label>
-            <input id="bf-start-time" type="time" style="width:100%;margin-top:4px" />
-          </div>
-          <div>
-            <label class="field-label" for="bf-end-time">结束时间</label>
-            <input id="bf-end-time" type="time" style="width:100%;margin-top:4px" />
+      <div class="modal-body">
+        <div class="field">
+          <span class="field-label">常用预设</span>
+          <div class="chip-row" id="bf-presets">
+            <button type="button" class="chip" data-preset-title="睡觉" data-preset-tag="life,sleep">睡觉</button>
+            <button type="button" class="chip" data-preset-title="吃饭" data-preset-tag="life,meal">吃饭</button>
+            <button type="button" class="chip" data-preset-title="通勤" data-preset-tag="life,commute">通勤</button>
+            <button type="button" class="chip" data-preset-title="休息" data-preset-tag="life,rest">休息</button>
+            <button type="button" class="chip" data-preset-title="学习" data-preset-tag="study">学习</button>
+            <button type="button" class="chip" data-preset-title="运动" data-preset-tag="health">运动</button>
+            <button type="button" class="chip" data-preset-title="会议" data-preset-tag="meeting">会议</button>
+            <button type="button" class="chip" data-preset-title="专注工作" data-preset-tag="focus">专注工作</button>
           </div>
         </div>
-        <div class="pill-note" id="bf-range-label"></div>
-        <input id="bf-title" type="text" placeholder="活动名称（如：吃饭、睡觉、线下讨论）" />
-        <input id="bf-project" type="text" placeholder="所属分类 / 项目（可选）" />
-        <input id="bf-tags" type="text" placeholder="标签，逗号分隔（可选）" />
-        <div style="display:flex;gap:8px;justify-content:flex-end">
-          <button id="bf-delete" type="button" class="ghost-btn hidden" style="color:var(--rose);border-color:rgba(244,63,94,0.4)">删除此标签</button>
-          <button id="bf-save" class="primary-btn" style="flex:1">保存到标签轨</button>
+
+        <div class="field-row">
+          <label class="field"><span class="field-label">开始日期</span><input class="input" id="bf-start-date" type="date"></label>
+          <label class="field"><span class="field-label">结束日期</span><input class="input" id="bf-end-date" type="date"></label>
         </div>
+        <div class="field-row">
+          <label class="field"><span class="field-label">开始时间</span><input class="input" id="bf-start-time" type="time"></label>
+          <label class="field"><span class="field-label">结束时间</span><input class="input" id="bf-end-time" type="time"></label>
+        </div>
+
+        <div class="field">
+          <span class="field-label">时长预览</span>
+          <div class="bf-preview" id="bf-range-label"></div>
+        </div>
+
+        <div class="conflict-note hidden" id="bf-overlap-warn" role="status"></div>
+
+        <div class="field-row">
+          <label class="field"><span class="field-label">活动名称</span><input class="input" id="bf-title" type="text" placeholder="如：睡觉、吃饭、专注"></label>
+          <label class="field"><span class="field-label">分类 / 项目</span><input class="input" id="bf-project" type="text" placeholder="可选"></label>
+        </div>
+        <label class="field"><span class="field-label">标签（逗号分隔）</span><input class="input" id="bf-tags" type="text" placeholder="如：life,sleep"></label>
       </div>
+
+      <footer class="modal-foot">
+        <button type="button" class="btn btn-danger btn-xs hidden" id="bf-delete">删除此标签</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" id="bf-cancel" data-close>取消</button>
+        <button type="button" class="btn btn-primary" id="bf-save" data-bf-save>保存到标签轨</button>
+      </footer>
     </div>
   </div>
 
-  <script type="module" src="/js/main.js"></script>
+  <!-- ═══════════ Toast 通知栈 ═══════════ -->
+  <div id="toast-stack" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
 </body>
 </html>

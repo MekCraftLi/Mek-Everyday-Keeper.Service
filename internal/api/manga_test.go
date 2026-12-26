@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/config"
@@ -148,5 +149,85 @@ func TestMangaAPISourcesAndAuthRequiredContract(t *testing.T) {
 	_ = json.Unmarshal(recStar.Body.Bytes(), &starRes)
 	if starRes.Total != 1 || starRes.Items[0].SourceID != "pica" || starRes.Items[0].CategoryNames[0] != "⭐语" {
 		t.Fatalf("unexpected ⭐语 filter result: %#v", starRes)
+	}
+}
+
+// TestMangaTranslateEndpointContract pins POST /api/v1/manga/translate: 400 for an empty
+// or oversized title, 503 translate_unavailable when no API key / translator is configured.
+// A successful call is covered by the manga package tests with a mock interpreter.
+func TestMangaTranslateEndpointContract(t *testing.T) {
+	t.Setenv("OPENCODE_GO_API_KEY", "")
+
+	dir := t.TempDir()
+	db, err := sqlite.Open(filepath.Join(dir, "keeper.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	as, err := assets.NewStore(filepath.Join(dir, "assets"))
+	if err != nil {
+		t.Fatalf("assets: %v", err)
+	}
+	cfg := config.Default()
+	cfg.Server.AuthToken = "test-secret"
+	srv := NewServer(cfg, db, as)
+
+	mangaDir := filepath.Join(dir, "manga")
+	sel := clashproxy.New(clashproxy.Config{})
+	reg := manga.NewRegistry()
+	dl := manga.NewDownloadManager(filepath.Join(mangaDir, "library"), reg)
+	svc := manga.NewService(mangaDir, sel, reg, dl, false)
+	srv.SetMangaService(svc)
+	handler := srv.Handler()
+
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/manga/translate", bytes.NewBufferString(body))
+		req.Header.Set("Authorization", "Bearer test-secret")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	errorCode := func(rec *httptest.ResponseRecorder) string {
+		var payload struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &payload)
+		return payload.Error.Code
+	}
+
+	// 1. No translator wired at all.
+	rec := post(`{"title":"ナツメと性愛対決"}`)
+	if rec.Code != http.StatusServiceUnavailable || errorCode(rec) != "translate_unavailable" {
+		t.Fatalf("expected 503 translate_unavailable, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Translator present but without an API key.
+	svc.Translator = manga.NewTitleTranslator(config.MangaConfig{
+		TranslatePython: "sh",
+		TranslateScript: "missing-translate-title.py",
+	})
+	rec = post(`{"title":"ナツメと性愛対決"}`)
+	if rec.Code != http.StatusServiceUnavailable || errorCode(rec) != "translate_unavailable" {
+		t.Fatalf("expected 503 without an API key, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Validation runs before availability checks.
+	if rec = post(`{"title":"   "}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for an empty title, got %d: %s", rec.Code, rec.Body.String())
+	}
+	tooLong := strings.Repeat("あ", 501)
+	if rec = post(`{"title":"` + tooLong + `"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a 501-rune title, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec = post(`not json`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a malformed body, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Exactly 500 runes passes validation and only fails on availability.
+	atLimit := strings.Repeat("あ", 500)
+	if rec = post(`{"title":"` + atLimit + `"}`); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for a 500-rune title, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

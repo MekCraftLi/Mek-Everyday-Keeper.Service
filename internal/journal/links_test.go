@@ -14,10 +14,10 @@ During session keeper://session/01JSESS0001 and event keeper://event/01JEV0001 i
 		t.Fatalf("expected 4 unique links, got %d: %+v", len(links), links)
 	}
 	want := map[string]bool{
-		"asset:01JASSET0001":       true,
-		"session:01JSESS0001":      true,
-		"window_event:01JEV0001":   true,
-		"app:Code.exe":             true,
+		"asset:01JASSET0001":     true,
+		"session:01JSESS0001":    true,
+		"window_event:01JEV0001": true,
+		"app:Code.exe":           true,
 	}
 	for _, l := range links {
 		if l.SourceType != "journal" || l.SourceID != "01JJOURNAL01" {

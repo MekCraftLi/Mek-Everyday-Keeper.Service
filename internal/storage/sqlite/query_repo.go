@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -110,6 +111,10 @@ type DeviceLiveSignal struct {
 	LastActivityPct int
 	LastMetricAt    int64
 	CpuPct          *float64
+	MemPct          *float64
+	TempC           *float64
+	Load1           *float64
+	DiskPct         *float64
 	BatteryPct      *float64
 	BatteryCharging *float64
 	BatteryTempC    *float64
@@ -135,14 +140,15 @@ func (db *DB) QueryDeviceLiveSignals(ctx context.Context, deviceIDs []string) (m
 			sig.LastActivityPct = int(actPct.Int64)
 		}
 
-		var maxMetricTS sql.NullInt64
-		if err := db.readDB.QueryRowContext(ctx, `
-			SELECT MAX(ts) FROM metric_samples WHERE device_id = ?
-		`, id).Scan(&maxMetricTS); err == nil && maxMetricTS.Valid {
-			sig.LastMetricAt = maxMetricTS.Int64
+		var lastSeen sql.NullInt64
+		if err := db.readDB.QueryRowContext(ctx, `SELECT last_seen_at FROM devices WHERE id = ?`, id).Scan(&lastSeen); err == nil && lastSeen.Valid {
+			sig.LastMetricAt = lastSeen.Int64
 		}
 
-		for _, metricName := range []string{"cpu.usage_pct", "battery.level_pct", "battery.charging", "battery.temp_c"} {
+		for _, metricName := range []string{
+			"cpu.usage_pct", "mem.usage_pct", "thermal.temp_c", "cpu.load1", "disk.usage_pct",
+			"battery.level_pct", "battery.charging", "battery.temp_c",
+		} {
 			var val float64
 			var ts int64
 			err := db.readDB.QueryRowContext(ctx, `
@@ -158,6 +164,14 @@ func (db *DB) QueryDeviceLiveSignals(ctx context.Context, deviceIDs []string) (m
 				switch metricName {
 				case "cpu.usage_pct":
 					sig.CpuPct = &v
+				case "mem.usage_pct":
+					sig.MemPct = &v
+				case "thermal.temp_c":
+					sig.TempC = &v
+				case "cpu.load1":
+					sig.Load1 = &v
+				case "disk.usage_pct":
+					sig.DiskPct = &v
 				case "battery.level_pct":
 					sig.BatteryPct = &v
 				case "battery.charging":
@@ -340,6 +354,75 @@ func (db *DB) QueryMetricsBucketed(ctx context.Context, deviceID, metric string,
 	if stepMs <= 0 {
 		stepMs = 60_000
 	}
+	// Blend raw samples with rollup buckets (prefer raw -> 5m -> 1h when overlapping boundaries occur).
+	var rawMinTS sql.NullInt64
+	rawBoundQ := `SELECT MIN(ts) FROM metric_samples WHERE metric = ? AND ts >= ? AND ts <= ?`
+	rawBoundArgs := []any{metric, fromMs, toMs}
+	if deviceID != "" {
+		rawBoundQ += ` AND device_id = ?`
+		rawBoundArgs = append(rawBoundArgs, deviceID)
+	}
+	_ = db.readDB.QueryRowContext(ctx, rawBoundQ, rawBoundArgs...).Scan(&rawMinTS)
+
+	type agg struct {
+		min, max, sum float64
+		cnt           int64
+	}
+	merged := make(map[int64]*agg)
+	mergeBucket := func(ts int64, mn, mx, avg float64, cnt int64) {
+		if cnt <= 0 {
+			return
+		}
+		b, ok := merged[ts]
+		if !ok {
+			merged[ts] = &agg{min: mn, max: mx, sum: avg * float64(cnt), cnt: cnt}
+			return
+		}
+		if mn < b.min {
+			b.min = mn
+		}
+		if mx > b.max {
+			b.max = mx
+		}
+		b.sum += avg * float64(cnt)
+		b.cnt += cnt
+	}
+
+	// 1) Read historical rollup buckets strictly before rawMinTS (or whole window if no raw rows exist).
+	rollupEnd := toMs
+	if rawMinTS.Valid {
+		rollupEnd = rawMinTS.Int64 - 1
+	}
+	if rollupEnd >= fromMs {
+		for _, bms := range []int64{Bucket1hMs, Bucket5mMs} {
+			rq := `
+				SELECT (bucket_ts / ?) * ? AS bts, MIN(min_val), MAX(max_val),
+				       SUM(avg_val * sample_cnt) / SUM(sample_cnt), SUM(sample_cnt)
+				FROM metric_samples_rollup
+				WHERE metric = ? AND bucket_ms = ? AND bucket_ts >= ? AND bucket_ts <= ?
+			`
+			rargs := []any{stepMs, stepMs, metric, bms, fromMs, rollupEnd}
+			if deviceID != "" {
+				rq += ` AND device_id = ?`
+				rargs = append(rargs, deviceID)
+			}
+			rq += ` GROUP BY bts ORDER BY bts ASC`
+			rows, err := db.readDB.QueryContext(ctx, rq, rargs...)
+			if err != nil {
+				continue
+			}
+			for rows.Next() {
+				var bts, cnt int64
+				var mn, mx, avg float64
+				if err := rows.Scan(&bts, &mn, &mx, &avg, &cnt); err == nil {
+					mergeBucket(bts, mn, mx, avg, cnt)
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+
+	// 2) Read raw samples from metric_samples.
 	query := `
 		SELECT (ts / ?) * ? AS bucket_ts, MIN(value), MAX(value), AVG(value), COUNT(1)
 		FROM metric_samples
@@ -358,44 +441,77 @@ func (db *DB) QueryMetricsBucketed(ctx context.Context, deviceID, metric string,
 	}
 	defer rows.Close()
 
-	out := make([]MetricBucket, 0)
 	for rows.Next() {
 		var b MetricBucket
 		if err := rows.Scan(&b.BucketTS, &b.Min, &b.Max, &b.Avg, &b.Count); err != nil {
 			return nil, err
 		}
-		out = append(out, b)
+		mergeBucket(b.BucketTS, b.Min, b.Max, b.Avg, b.Count)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	keys := make([]int64, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+
+	out := make([]MetricBucket, 0, len(keys))
+	for _, k := range keys {
+		a := merged[k]
+		out = append(out, MetricBucket{
+			BucketTS: k,
+			Min:      a.min,
+			Max:      a.max,
+			Avg:      a.sum / float64(a.cnt),
+			Count:    a.cnt,
+		})
+	}
+	return out, nil
 }
 
 func (db *DB) QueryAssets(ctx context.Context, kind, tier, deviceID string, fromMs, toMs int64, limit int, withAnnotations bool) ([]AssetWithAnnotations, error) {
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 {
 		limit = 20
+	} else if limit > 5000 {
+		limit = 5000
 	}
-	query := `
-		SELECT id, kind, device_id, sha256, mime_type, size_bytes, compressed_size,
-		       width, height, duration_ms, file_path, COALESCE(phash, ''),
-		       COALESCE(window_event_id, ''), storage_tier, compression_codec,
-		       COALESCE(archive_uri, ''), captured_at, COALESCE(metadata, '')
-		FROM assets
-		WHERE captured_at >= ? AND captured_at <= ?
+	return db.queryAssetsInternal(ctx, kind, tier, deviceID, fromMs, toMs, limit, false, withAnnotations)
+}
+
+// QueryAssetsAllChronological returns all matching assets ordered oldest-first without a row limit.
+func (db *DB) QueryAssetsAllChronological(ctx context.Context, kind, tier, deviceID string, fromMs, toMs int64, withAnnotations bool) ([]AssetWithAnnotations, error) {
+	return db.queryAssetsInternal(ctx, kind, tier, deviceID, fromMs, toMs, 0, true, withAnnotations)
+}
+
+func (db *DB) queryAssetsInternal(ctx context.Context, kind, tier, deviceID string, fromMs, toMs int64, limit int, asc, withAnnotations bool) ([]AssetWithAnnotations, error) {
+	query := assetSelectFromSQL + `
+		WHERE a.captured_at >= ? AND a.captured_at <= ?
 	`
 	args := []any{fromMs, toMs}
 	if kind != "" {
-		query += ` AND kind = ?`
+		query += ` AND a.kind = ?`
 		args = append(args, kind)
 	}
 	if tier != "" {
-		query += ` AND storage_tier = ?`
+		query += ` AND a.storage_tier = ?`
 		args = append(args, tier)
 	}
 	if deviceID != "" {
-		query += ` AND device_id = ?`
+		query += ` AND a.device_id = ?`
 		args = append(args, deviceID)
 	}
-	query += ` ORDER BY captured_at DESC LIMIT ?`
-	args = append(args, limit)
+	order := "DESC"
+	if asc {
+		order = "ASC"
+	}
+	query += ` ORDER BY a.captured_at ` + order
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
 
 	rows, err := db.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -406,20 +522,14 @@ func (db *DB) QueryAssets(ctx context.Context, kind, tier, deviceID string, from
 	out := make([]AssetWithAnnotations, 0)
 	ids := make([]string, 0)
 	for rows.Next() {
-		var a model.Asset
-		var metaStr string
-		if err := rows.Scan(
-			&a.ID, &a.Kind, &a.DeviceID, &a.SHA256, &a.MimeType, &a.SizeBytes, &a.CompressedSize,
-			&a.Width, &a.Height, &a.DurationMs, &a.FilePath, &a.Phash,
-			&a.WindowEventID, &a.StorageTier, &a.CompressionCodec,
-			&a.ArchiveURI, &a.CapturedAt, &metaStr,
-		); err != nil {
+		a, err := scanAsset(rows)
+		if err != nil {
 			return nil, err
 		}
-		if metaStr != "" {
-			a.Metadata = json.RawMessage(metaStr)
+		if a == nil {
+			continue
 		}
-		out = append(out, AssetWithAnnotations{Asset: a})
+		out = append(out, AssetWithAnnotations{Asset: *a})
 		ids = append(ids, a.ID)
 	}
 	if err := rows.Err(); err != nil {

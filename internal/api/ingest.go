@@ -59,22 +59,35 @@ func (s *Server) handleIngestMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	for i := range req.Samples {
-		if req.Samples[i].DeviceID == "" {
-			req.Samples[i].DeviceID = req.DeviceID
+	const minValidEpochMs int64 = 946684800000 // 2000-01-01T00:00:00Z
+	maxValidEpochMs := time.Now().UTC().Add(24 * time.Hour).UnixMilli()
+	validSamples := make([]model.MetricSample, 0, len(req.Samples))
+	rejected := 0
+	for _, s := range req.Samples {
+		if s.DeviceID == "" {
+			s.DeviceID = req.DeviceID
 		}
+		if s.TS < minValidEpochMs || s.TS > maxValidEpochMs {
+			rejected++
+			continue
+		}
+		validSamples = append(validSamples, s)
 	}
 
-	accepted, err := s.db.IngestMetrics(r.Context(), req.Samples)
+	accepted, err := s.db.IngestMetrics(r.Context(), validSamples)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "ingest_failed", err.Error())
 		return
+	}
+	if s.cameraSvc != nil && len(validSamples) > 0 {
+		s.cameraSvc.NoteMetricSamples(validSamples)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":   "ok",
 		"received": len(req.Samples),
 		"accepted": accepted,
+		"rejected": rejected,
 	})
 }
 

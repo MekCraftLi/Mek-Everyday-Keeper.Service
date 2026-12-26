@@ -152,17 +152,17 @@ type ChapterItem struct {
 }
 
 type ComicDetail struct {
-	ID          string         `json:"id"`
-	SourceID    string         `json:"source_id"`
-	Title       string         `json:"title"`
-	Author      string         `json:"author,omitempty"`
-	Authors     []string       `json:"authors,omitempty"`
-	Tags        []string       `json:"tags,omitempty"`
-	Description string         `json:"description,omitempty"`
-	CoverURL    string         `json:"cover_url"`
-	Views       int            `json:"views,omitempty"`
-	Likes       int            `json:"likes,omitempty"`
-	TotalPages  int            `json:"total_pages,omitempty"`
+	ID                 string         `json:"id"`
+	SourceID           string         `json:"source_id"`
+	Title              string         `json:"title"`
+	Author             string         `json:"author,omitempty"`
+	Authors            []string       `json:"authors,omitempty"`
+	Tags               []string       `json:"tags,omitempty"`
+	Description        string         `json:"description,omitempty"`
+	CoverURL           string         `json:"cover_url"`
+	Views              int            `json:"views,omitempty"`
+	Likes              int            `json:"likes,omitempty"`
+	TotalPages         int            `json:"total_pages,omitempty"`
 	Finished           bool           `json:"finished,omitempty"`
 	IsFavorite         bool           `json:"is_favorite"`
 	LocalFavorite      bool           `json:"local_favorite"`

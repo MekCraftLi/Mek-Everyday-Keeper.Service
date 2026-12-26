@@ -21,6 +21,7 @@ type Service struct {
 	meterMu sync.Mutex
 	acMu    sync.Mutex
 	tunnel  *PersistentTunnel
+	cache   *computeCache
 }
 
 func NewService(db *sqlite.DB, dir string) *Service {
@@ -28,6 +29,7 @@ func NewService(db *sqlite.DB, dir string) *Service {
 		db:     db,
 		paths:  DiscoverPaths(dir),
 		tunnel: NewPersistentTunnel(),
+		cache:  newComputeCache(),
 	}
 }
 
@@ -194,8 +196,12 @@ func (s *Service) recordAcSuccess(ctx context.Context, cfg AppConfig, reading *A
 		attrs[k] = v
 	}
 	outdoorTemp := reading.OutdoorTemp
+	obs := GetOutdoorWeather(ctx, cfg)
+	if obs != nil && obs.Fresh {
+		s.persistWeatherSample(ctx, curISO, curTS, obs, reading.OutdoorTemp)
+	}
 	if outdoorTemp == nil {
-		if obs := GetOutdoorWeather(ctx, cfg); obs != nil {
+		if obs != nil {
 			t := obs.TempC
 			outdoorTemp = &t
 			attrs["_outdoor_temp_fallback"] = obs.TempC
@@ -203,6 +209,17 @@ func (s *Service) recordAcSuccess(ctx context.Context, cfg AppConfig, reading *A
 		}
 	} else {
 		attrs["_outdoor_temp_source"] = "ac_sensor"
+	}
+	if obs != nil {
+		if obs.Humidity != nil {
+			attrs["_outdoor_humidity_pct"] = *obs.Humidity
+		}
+		if obs.WindSpeedMs != nil {
+			attrs["_outdoor_wind_ms"] = *obs.WindSpeedMs
+		}
+		if obs.WeatherInfo != "" {
+			attrs["_outdoor_weather_info"] = obs.WeatherInfo
+		}
 	}
 
 	rawBytes, _ := json.Marshal(attrs)
@@ -260,6 +277,48 @@ func (s *Service) recordAcSuccess(ctx context.Context, cfg AppConfig, reading *A
 	}
 	rec.ID = id
 	return &rec, nil
+}
+
+func (s *Service) persistWeatherSample(ctx context.Context, curISO string, curTS int64, obs *WeatherObservation, acOutdoor *float64) {
+	strPtr := func(v string) *string {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return nil
+		}
+		return &v
+	}
+	tempCopy := obs.TempC
+	var rawPtr *string
+	if len(obs.RawJSON) > 0 && len(obs.RawJSON) <= 65536 {
+		r := obs.RawJSON
+		rawPtr = &r
+	}
+	rec := WeatherSampleRecord{
+		SampledAt:        curISO,
+		TS:               curTS,
+		Source:           obs.Source,
+		StationID:        strPtr(obs.StationID),
+		StationName:      strPtr(obs.StationName),
+		TempC:            &tempCopy,
+		FeelsTempC:       obs.FeelsTempC,
+		HumidityPct:      obs.Humidity,
+		WindSpeedMs:      obs.WindSpeedMs,
+		WindDir:          strPtr(obs.WindDir),
+		WindPower:        strPtr(obs.WindPower),
+		PressureHpa:      obs.PressureHpa,
+		Rain1hMm:         obs.Rain1hMm,
+		WeatherInfo:      strPtr(obs.WeatherInfo),
+		Sunrise:          strPtr(obs.Sunrise),
+		Sunset:           strPtr(obs.Sunset),
+		ForecastNextMinC: obs.ForecastNextMinC,
+		ForecastNextMaxC: obs.ForecastNextMaxC,
+		ForecastNextInfo: strPtr(obs.ForecastNextInfo),
+		AcOutdoorTempC:   acOutdoor,
+		RawJSON:          rawPtr,
+	}
+	if _, err := InsertWeatherSample(ctx, s.db.Write(), &rec); err != nil {
+		log.Printf("[energy-weather] persist error: %v", err)
+	}
 }
 
 func (s *Service) recordAcErrorThrottled(ctx context.Context, errType, msg, source string) bool {

@@ -44,6 +44,7 @@ type Asset struct {
 	WindowEventID    string          `json:"window_event_id,omitempty"`
 	StorageTier      string          `json:"storage_tier"`
 	CompressionCodec string          `json:"compression_codec"`
+	ShardID          string          `json:"shard_id,omitempty"`
 	ArchiveURI       string          `json:"archive_uri,omitempty"`
 	CapturedAt       int64           `json:"captured_at"`
 	Metadata         json.RawMessage `json:"metadata,omitempty"`

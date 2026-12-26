@@ -25,9 +25,9 @@ type Store struct {
 }
 
 type WriteResult struct {
-	RelPath   string
-	SHA256    string
-	SizeBytes int64
+	RelPath      string
+	SHA256       string
+	SizeBytes    int64
 	Deduplicated bool
 }
 

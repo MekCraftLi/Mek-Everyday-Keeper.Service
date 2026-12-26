@@ -18,17 +18,17 @@ const defaultTailscaledSock = "/run/tailscale/tailscaled.sock"
 
 // TailscalePeerInfo describes whether the requesting client reaches this server directly or via DERP relay.
 type TailscalePeerInfo struct {
-	Detected  bool   `json:"detected"`
-	Mode      string `json:"mode"` // "direct", "relay", "local", or "unknown"
-	PeerName  string `json:"peer_name,omitempty"`
-	OS        string `json:"os,omitempty"`
-	CurAddr   string `json:"cur_addr,omitempty"`
-	Relay     string `json:"relay,omitempty"`
-	Online    bool   `json:"online,omitempty"`
-	RxBytes   int64  `json:"rx_bytes,omitempty"`
-	TxBytes   int64  `json:"tx_bytes,omitempty"`
-	ClientIP  string `json:"client_ip,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Detected bool   `json:"detected"`
+	Mode     string `json:"mode"` // "direct", "relay", "local", or "unknown"
+	PeerName string `json:"peer_name,omitempty"`
+	OS       string `json:"os,omitempty"`
+	CurAddr  string `json:"cur_addr,omitempty"`
+	Relay    string `json:"relay,omitempty"`
+	Online   bool   `json:"online,omitempty"`
+	RxBytes  int64  `json:"rx_bytes,omitempty"`
+	TxBytes  int64  `json:"tx_bytes,omitempty"`
+	ClientIP string `json:"client_ip,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 type tailscalePeerNode struct {
@@ -170,7 +170,7 @@ type EnrichedDevice struct {
 	Name            string   `json:"name"`
 	OS              string   `json:"os"`
 	LastSeenAt      int64    `json:"last_seen_at"`
-	Status          string   `json:"status"` // "collecting", "online", "offline"
+	Status          string   `json:"status"`         // "collecting", "online", "offline"
 	PowerState      string   `json:"power_state"`    // powered_on, powered_on_agent_stopped, off_or_sleep, screen_on, standby, offline
 	ActivityState   string   `json:"activity_state"` // active, meeting, idle, standby, offline
 	ActivitySummary string   `json:"activity_summary"`
@@ -188,6 +188,10 @@ type EnrichedDevice struct {
 	LastDomain      string   `json:"last_domain,omitempty"`
 	LastActivityPct int      `json:"last_activity_pct,omitempty"`
 	CpuPct          *float64 `json:"cpu_pct,omitempty"`
+	MemPct          *float64 `json:"mem_pct,omitempty"`
+	TempC           *float64 `json:"temp_c,omitempty"`
+	Load1           *float64 `json:"load1,omitempty"`
+	DiskPct         *float64 `json:"disk_pct,omitempty"`
 	BatteryPct      *float64 `json:"battery_pct,omitempty"`
 	BatteryCharging *float64 `json:"battery_charging,omitempty"`
 	BatteryTempC    *float64 `json:"battery_temp_c,omitempty"`
@@ -277,6 +281,10 @@ func (s *Server) enrichDevicesStatus(ctx context.Context, devices []EnrichedDevi
 		d.LastDomain = sig.LastDomain
 		d.LastActivityPct = sig.LastActivityPct
 		d.CpuPct = sig.CpuPct
+		d.MemPct = sig.MemPct
+		d.TempC = sig.TempC
+		d.Load1 = sig.Load1
+		d.DiskPct = sig.DiskPct
 		d.BatteryPct = sig.BatteryPct
 		d.BatteryCharging = sig.BatteryCharging
 		d.BatteryTempC = sig.BatteryTempC
@@ -310,6 +318,39 @@ func (s *Server) enrichDevicesStatus(ctx context.Context, devices []EnrichedDevi
 			}
 		} else {
 			d.TailscaleMode = "unknown"
+		}
+
+		isRouter := strings.EqualFold(d.OS, "openwrt")
+		if isRouter {
+			var parts []string
+			if sig.Load1 != nil {
+				parts = append(parts, fmt.Sprintf("负载 %.2f", *sig.Load1))
+			}
+			if sig.MemPct != nil {
+				parts = append(parts, fmt.Sprintf("内存 %.0f%%", *sig.MemPct))
+			}
+			if sig.TempC != nil {
+				parts = append(parts, fmt.Sprintf("%.1f°C", *sig.TempC))
+			}
+			summary := strings.Join(parts, " · ")
+			if summary == "" {
+				summary = "等待首次遥测采集"
+			}
+			if d.Collecting {
+				d.PowerState = "powered_on"
+				d.ActivityState = "active"
+				d.Status = "collecting"
+				if d.LastProcess == "" {
+					d.LastProcess = "OpenWrt · IPIP 网关"
+				}
+				d.ActivitySummary = summary
+			} else {
+				d.PowerState = "offline"
+				d.ActivityState = "offline"
+				d.Status = "offline"
+				d.ActivitySummary = fmt.Sprintf("路由器离线（%s）", summary)
+			}
+			continue
 		}
 
 		isAndroid := strings.EqualFold(d.OS, "android")

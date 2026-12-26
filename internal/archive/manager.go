@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/fileutil"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/model"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/assets"
 	"github.com/MekCraftLi/Mek-Everyday-Keeper.Service/internal/storage/sqlite"
@@ -46,17 +47,17 @@ const defaultRestoreCacheMaxBytes int64 = 2 * 1024 * 1024 * 1024 // 2 GiB LRU ca
 // Manager implements HSM tiered lossless/fidelity-preserving archiving with pointer restoration.
 // Single-worker mutex enforces bounded concurrency; all external calls carry explicit timeouts.
 type Manager struct {
-	mu           sync.Mutex
-	shardLocksMu sync.Mutex
-	shardLocks   map[string]*sync.Mutex
-	db           *sqlite.DB
-	assetStore   *assets.Store
-	coldDir      string
-	cacheDir     string
-	shardsCache  string
+	mu            sync.Mutex
+	shardLocksMu  sync.Mutex
+	shardLocks    map[string]*sync.Mutex
+	db            *sqlite.DB
+	assetStore    *assets.Store
+	coldDir       string
+	cacheDir      string
+	shardsCache   string
 	cacheMaxBytes int64
-	taskTimeout  time.Duration
-	running      bool
+	taskTimeout   time.Duration
+	running       bool
 }
 
 func NewManager(db *sqlite.DB, assetStore *assets.Store, coldDir string, taskTimeout time.Duration) (*Manager, error) {
@@ -680,18 +681,5 @@ func sha256File(path string) (string, error) {
 }
 
 func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
+	return fileutil.CopyFileAtomic(src, dst, 0o644)
 }

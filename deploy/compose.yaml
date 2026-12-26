@@ -19,11 +19,20 @@ services:
       KEEPER_MANGA_FALLBACK_PROXY_URL: "${KEEPER_MANGA_FALLBACK_PROXY_URL:-http://127.0.0.1:7897}"
       KEEPER_MIHOMO_SOCKET: "${KEEPER_MIHOMO_SOCKET:-/tmp/verge/verge-mihomo.sock}"
       KEEPER_MIHOMO_GROUP: "${KEEPER_MIHOMO_GROUP:-Keeper-Manga}"
+      KEEPER_MEKNET_DATA_DIR: "${KEEPER_MEKNET_DATA_DIR:-/opt/mek-net/data}"
+      # Stateless manga title translation; empty API key disables the endpoint (503).
+      KEEPER_TRANSLATE_API_KEY: "${KEEPER_TRANSLATE_API_KEY:-}"
+      KEEPER_TRANSLATE_BASE_URL: "${KEEPER_TRANSLATE_BASE_URL:-https://opencode.ai/zen/go/v1}"
+      KEEPER_TRANSLATE_MODEL: "${KEEPER_TRANSLATE_MODEL:-deepseek-v4.1-flash}"
+      KEEPER_TRANSLATE_PROXY_URL: "${KEEPER_TRANSLATE_PROXY_URL:-http://127.0.0.1:17899}"
+      KEEPER_TRANSLATE_SCRIPT: "${KEEPER_TRANSLATE_SCRIPT:-/opt/manga-translator/translate_title.py}"
       TZ: "${TZ:-Asia/Shanghai}"
     volumes:
       # IMPORTANT: Always mount the entire /data directory (NOT a single .db file) for SQLite WAL safety!
       - "${KEEPER_HOST_DATA_DIR:-../data}:/data:Z"
       - "/run/tailscale:/run/tailscale:ro"
+      # Read-write mount (Go opens DB with mode=ro) so SQLite WAL -shm files work correctly.
+      - "/opt/mek-net/data:/opt/mek-net/data"
       - "/tmp/verge:/tmp/verge"
       - "/home/mekli/.local/bin/BaiduPCS-Go:/usr/local/bin/BaiduPCS-Go:ro,Z"
       - "/home/mekli/.config/BaiduPCS-Go:/home/keeper/.config/BaiduPCS-Go:Z"

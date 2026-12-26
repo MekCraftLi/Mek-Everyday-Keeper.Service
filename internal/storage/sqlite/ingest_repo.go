@@ -242,16 +242,11 @@ func (db *DB) IngestMetrics(ctx context.Context, samples []model.MetricSample) (
 	return accepted, nil
 }
 
-// FindAssetPathBySHA256 returns the existing file_path and storage_tier if any asset shares this sha256.
+// FindAssetBySHA256 returns the existing asset metadata if any asset shares this sha256.
 func (db *DB) FindAssetBySHA256(ctx context.Context, sha256Hex string) (*model.Asset, error) {
-	row := db.readDB.QueryRowContext(ctx, `
-		SELECT id, kind, device_id, sha256, mime_type, size_bytes, compressed_size,
-		       width, height, duration_ms, file_path, COALESCE(phash, ''),
-		       COALESCE(window_event_id, ''), storage_tier, compression_codec,
-		       COALESCE(archive_uri, ''), captured_at, COALESCE(metadata, '')
-		FROM assets
-		WHERE sha256 = ?
-		ORDER BY captured_at ASC
+	row := db.readDB.QueryRowContext(ctx, assetSelectFromSQL+`
+		WHERE a.sha256 = ?
+		ORDER BY a.captured_at ASC
 		LIMIT 1
 	`, sha256Hex)
 
@@ -259,37 +254,11 @@ func (db *DB) FindAssetBySHA256(ctx context.Context, sha256Hex string) (*model.A
 }
 
 func (db *DB) GetAssetByID(ctx context.Context, id string) (*model.Asset, error) {
-	row := db.readDB.QueryRowContext(ctx, `
-		SELECT id, kind, device_id, sha256, mime_type, size_bytes, compressed_size,
-		       width, height, duration_ms, file_path, COALESCE(phash, ''),
-		       COALESCE(window_event_id, ''), storage_tier, compression_codec,
-		       COALESCE(archive_uri, ''), captured_at, COALESCE(metadata, '')
-		FROM assets
-		WHERE id = ?
+	row := db.readDB.QueryRowContext(ctx, assetSelectFromSQL+`
+		WHERE a.id = ?
 	`, id)
 
 	return scanAsset(row)
-}
-
-func scanAsset(row *sql.Row) (*model.Asset, error) {
-	var a model.Asset
-	var metadata string
-	err := row.Scan(
-		&a.ID, &a.Kind, &a.DeviceID, &a.SHA256, &a.MimeType, &a.SizeBytes, &a.CompressedSize,
-		&a.Width, &a.Height, &a.DurationMs, &a.FilePath, &a.Phash,
-		&a.WindowEventID, &a.StorageTier, &a.CompressionCodec,
-		&a.ArchiveURI, &a.CapturedAt, &metadata,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if metadata != "" {
-		a.Metadata = json.RawMessage(metadata)
-	}
-	return &a, nil
 }
 
 // InsertAsset inserts an asset row idempotently by ULID. Returns true if newly inserted.
@@ -310,12 +279,12 @@ func (db *DB) InsertAsset(ctx context.Context, a model.Asset) (bool, error) {
 		INSERT OR IGNORE INTO assets (
 			id, kind, device_id, sha256, mime_type, size_bytes, compressed_size,
 			width, height, duration_ms, file_path, phash, window_event_id,
-			storage_tier, compression_codec, archive_uri, captured_at, metadata
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			storage_tier, compression_codec, shard_id, archive_uri, captured_at, metadata
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		a.ID, a.Kind, a.DeviceID, a.SHA256, a.MimeType, a.SizeBytes, a.CompressedSize,
 		a.Width, a.Height, a.DurationMs, a.FilePath, nullableString(a.Phash), nullableString(a.WindowEventID),
-		tier, codec, nullableString(a.ArchiveURI), a.CapturedAt, nullableJSON(a.Metadata),
+		tier, codec, nullableString(a.ShardID), nullableString(a.ArchiveURI), a.CapturedAt, nullableJSON(a.Metadata),
 	)
 	if err != nil {
 		return false, err

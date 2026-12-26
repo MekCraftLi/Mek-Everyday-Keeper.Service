@@ -251,3 +251,48 @@ func TestMangaSchemaAndPerfIndexesPresent(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryAssetsLargeLimitAndChronological(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "assets_limit.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	const total = 520
+	for i := 0; i < total; i++ {
+		if _, err := db.InsertAsset(ctx, model.Asset{
+			ID:         fmt.Sprintf("01JASSET%04d", i),
+			Kind:       "camera_snapshot",
+			DeviceID:   "cam-1",
+			SHA256:     fmt.Sprintf("sha-%04d", i),
+			MimeType:   "image/jpeg",
+			SizeBytes:  1024,
+			FilePath:   fmt.Sprintf("2026/12/25/a_%04d.jpg", i),
+			CapturedAt: int64(1700000000000 + i*1000),
+		}); err != nil {
+			t.Fatalf("InsertAsset %d: %v", i, err)
+		}
+	}
+
+	// Limits above 500 must not silently fall back to 20.
+	got2000, err := db.QueryAssets(ctx, "camera_snapshot", "", "cam-1", 1700000000000, 1700001000000, 2000, false)
+	if err != nil {
+		t.Fatalf("QueryAssets(2000): %v", err)
+	}
+	if len(got2000) != total {
+		t.Fatalf("QueryAssets(2000) len = %d, want %d", len(got2000), total)
+	}
+
+	gotAll, err := db.QueryAssetsAllChronological(ctx, "camera_snapshot", "", "cam-1", 1700000000000, 1700001000000, false)
+	if err != nil {
+		t.Fatalf("QueryAssetsAllChronological: %v", err)
+	}
+	if len(gotAll) != total {
+		t.Fatalf("QueryAssetsAllChronological len = %d, want %d", len(gotAll), total)
+	}
+	if gotAll[0].CapturedAt != 1700000000000 || gotAll[total-1].CapturedAt != int64(1700000000000+(total-1)*1000) {
+		t.Fatalf("unexpected chronological order: first=%d last=%d", gotAll[0].CapturedAt, gotAll[total-1].CapturedAt)
+	}
+}
